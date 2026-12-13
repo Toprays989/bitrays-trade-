@@ -18,6 +18,7 @@ import {
 } from "../../../../lib/desk-runner";
 import {
   initialState,
+  checkAddition,
   validate,
   check,
   type Plan,
@@ -95,6 +96,8 @@ export async function POST(req: Request) {
       confirmation,
       revision,
       ticketId,
+      quantity,
+      expectedSize,
       legId,
       environment,
     } = (await req.json()) as {
@@ -104,6 +107,8 @@ export async function POST(req: Request) {
       confirmation?: string;
       revision?: number;
       ticketId?: string;
+      quantity?: number;
+      expectedSize?: number;
       legId?: number;
       environment?: string;
     };
@@ -122,7 +127,9 @@ export async function POST(req: Request) {
         (action === "CANCEL" &&
           ticketId &&
           ticketId === current?.state.ticket?.id) ||
-        (action === "CLOSE" && legId && legId === current?.state.lastAt) ||
+        ((action === "CLOSE" || action === "ADD") &&
+          legId &&
+          legId === current?.state.lastAt) ||
         (action === "PAUSE" && existing.active === 1),
       "状态变化，请刷新重试",
     );
@@ -137,7 +144,10 @@ export async function POST(req: Request) {
     );
     const s = current?.state ?? initialState();
     const control =
-      action === "START" || action === "SUBMIT" || action === "CLOSE";
+      action === "START" ||
+      action === "SUBMIT" ||
+      action === "CLOSE" ||
+      action === "ADD";
     if (control) {
       check(isSecureCredentialRequest(req), "请通过安全连接启用实盘");
       check(
@@ -263,7 +273,27 @@ export async function POST(req: Request) {
       );
       s.ticket.cancel = true;
       s.paused = true;
+    } else if (action === "ADD") {
+      check(
+        existing.active &&
+          s.leg &&
+          s.lastAt === legId &&
+          s.leg.left === expectedSize &&
+          !s.addition &&
+          typeof quantity === "number",
+        "仓位已变化或加仓处理中，请刷新",
+      );
+      await authorize(user.email, p, existing.credential_iv);
+      const rule = await deskRule(p.venue, p.symbol);
+      checkAddition(p, s, rule, quantity);
+      s.addition = { size: quantity, expires: now + 15000 };
     } else if (action === "CLOSE") {
+      check(
+        !s.forceClose &&
+          (expectedSize === undefined || expectedSize === s.leg?.left),
+        "平仓处理中或仓位已变化，请刷新",
+      );
+      delete s.addition;
       check(s.leg && !s.ticket, "当前无可平仓数量或已有未决委托");
       await authorize(user.email, p, existing.credential_iv, true, true);
       s.forceClose = true;

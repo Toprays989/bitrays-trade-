@@ -1,5 +1,6 @@
 "use client";
 
+import { PositionTableHead } from "./position-table-head";
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { summarizePositionExposure } from "../../lib/position-exposure";
 import { KrakenFuturesSnapshot } from "./kraken-futures-snapshot";
@@ -400,18 +401,7 @@ export function PositionsView({
           )}
           <div className="data-table">
             <table>
-              <thead>
-                <tr>
-                  <th>仓位</th>
-                  <th>数量 / 杠杆</th>
-                  <th>开仓 / 持仓 / 标记</th>
-                  <th>强平价</th>
-                  <th>盈亏 / ROE</th>
-                  <th>入场验证</th>
-                  <th>止盈 / 止损</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
+              <PositionTableHead />
               <tbody>
                 {!positionsLoaded && (
                   <tr>

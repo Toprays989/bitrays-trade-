@@ -55,7 +55,8 @@ export async function authorize(
     .limit(1);
   check(
     row &&
-      row.a.accountType === "STRATEGY" && row.c.environment==="LIVE" &&
+      row.a.accountType === "STRATEGY" &&
+      row.c.environment === "LIVE" &&
       row.a.executionMode === "LIVE" &&
       (!iv || row.c.apiKeyIv === iv),
     "仅限绑定一致的实盘子账户",
@@ -75,7 +76,8 @@ export async function authorize(
     row.a.isActive &&
       row.c.liveTradingEnabled &&
       row.c.connectionStatus === "VERIFIED" &&
-      row.c.lastVerifiedAt && (row.c.exchange!=="BINANCE_USDM" || row.c.positionMode) &&
+      row.c.lastVerifiedAt &&
+      (row.c.exchange !== "BINANCE_USDM" || row.c.positionMode) &&
       !row.c.lastError &&
       (await liveTradingAllowedByServer()),
     "账户未启用、未校验或服务器实盘已关闭",
@@ -205,11 +207,16 @@ async function run(row: Row) {
             throw new Error("超过账户滚动日限额");
           }
         }
+        if (ticket.key === "ADD" && Date.now() - ticket.sent > 15000) {
+          delete s.ticket;
+          throw new Error("加仓核验超时，未提交");
+        }
         ticket.exchangeId = await send();
         if (!ticket.exchangeId) s.error = "订单待核对，禁止重发";
       }
     }
   } catch (e) {
+    delete s.addition;
     s.error = s.ticket
       ? "待核对，禁止重发 · " + safeMessage(e)
       : safeMessage(e);

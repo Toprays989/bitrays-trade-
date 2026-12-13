@@ -64,6 +64,7 @@ export async function prepareExecution(
   const side =
     (t.side === "LONG") !== t.close ? ("BUY" as const) : ("SELL" as const);
   const type = t.limit ? ("LIMIT" as const) : ("MARKET" as const);
+  const adding = t.key === "ADD" && c.exchange === "KRAKEN_FUTURES" && !t.close;
   const value = t.size * Math.max(r.price, t.limit ?? 0);
   check(
     c.exchange === p.venue &&
@@ -73,7 +74,9 @@ export async function prepareExecution(
     "账户绑定已变化",
   );
   check(
-    t.close ? !!s.leg && t.size <= s.leg.left : !s.leg && value <= p.cap + 1e-8,
+    t.close
+      ? !!s.leg && t.size <= s.leg.left
+      : (adding ? !!s.leg : !s.leg) && value <= p.cap + 1e-8,
     "仓位或委托上限不符",
   );
   if (c.exchange === "KRAKEN_FUTURES") {
@@ -85,10 +88,11 @@ export async function prepareExecution(
     const existing = book.positions.filter((x) => x.symbol === symbol);
     check(!book.orders.some((x) => x.symbol === symbol), "已有同合约挂单");
     check(
-      t.close
+      t.close || adding
         ? existing.length === 1 &&
             existing[0].side.toUpperCase() === t.side &&
-            existing[0].size === s.leg?.left
+            existing[0].size === s.leg?.left &&
+            (!adding || Math.abs(existing[0].price - s.leg.price) <= r.tick / 2)
         : !existing.length,
       "Kraken 实际持仓与计划不符",
     );
@@ -96,7 +100,8 @@ export async function prepareExecution(
       t.close ||
         (wallet.available > value * 1.01 &&
           r.instrument &&
-          t.size <= r.instrument.maxPositionSize),
+          rounded(t.size + (adding ? s.leg!.left : 0)) <=
+            r.instrument.maxPositionSize),
       "保证金不足或超过合约数量限制",
     );
     const fields = new URLSearchParams({

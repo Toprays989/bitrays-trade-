@@ -83,3 +83,27 @@ test("Kraken desk transport restricts signed paths and rejects credential forwar
   assert.equal((await krakenDeskTransport(new Request(url,init))).status,403);
  assert.equal(mock.mock.callCount(),3);
 });
+
+test("Kraken additions use actual fills, preserve exit policy and reject stale or unsafe requests",()=>{
+ const p={...plan(),mode:"MANUAL",venue:"KRAKEN_FUTURES",leverage:1,split:true};
+ const r={...rule(),notional:0};
+ const make=()=>({...running(),leg:{price:100,original:.06,left:.06,taken:0,side:"LONG",trailing:false},addition:{size:.03,expires:Date.now()+10000}});
+ const s=make();
+ s.ticket=nextTicket(p,s,r);
+ assert.equal(s.ticket.key,"ADD");
+ assert.equal(s.addition,undefined);
+ settle(p,s,r,.02,102,"CANCELED");
+ assert.equal(s.leg.price,100.5);
+ assert.equal(s.leg.left,.08);
+ assert.equal(s.leg.original,.08);
+ assert.equal(nextTicket(p,s,{...r,price:106}).size,.02);
+ for(const size of [.001,.5,-1,0]){
+   const x=make();x.addition.size=size;assert.throws(()=>nextTicket(p,x,r));
+ }
+ const expired=make(); expired.addition.expires=0;assert.throws(()=>nextTicket(p,expired,r));
+ const reduced=make();reduced.leg.taken=1;assert.throws(()=>nextTicket(p,reduced,r));
+ const stop=make();assert.equal(nextTicket(p,stop,{...r,price:75}).close,true);
+ assert.equal(stop.addition,undefined);
+ const tp=make();assert.equal(nextTicket(p,tp,{...r,price:107}).key,"TP");
+ assert.equal(tp.addition,undefined);
+});

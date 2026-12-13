@@ -81,6 +81,7 @@ export type State = {
   done?: boolean;
   error?: string;
   forceClose?: boolean;
+  addition?: { size: number; expires: number };
   previous?: number;
   observed?: number;
   history: {
@@ -261,11 +262,37 @@ export function levels(p: Plan, round: number, tick: number) {
           ((b.low +
             (b.high - b.low) * (p.cells === 1 ? 0.5 : i / (p.cells - 1))) *
             scale) /
-            tick + 1e-9,
+            tick +
+            1e-9,
         ) * tick,
       ),
     }));
   });
+}
+export function checkAddition(p: Plan, s: State, r: Rule, size: number) {
+  const l = s.leg;
+  check(
+    p.venue === "KRAKEN_FUTURES" &&
+      p.mode === "MANUAL" &&
+      l &&
+      l.side === p.side &&
+      !s.done &&
+      !s.ticket &&
+      !s.forceClose &&
+      !s.paused &&
+      !l.taken &&
+      !l.trailing &&
+      l.original === l.left,
+    "仅可对未减仓、无未决委托的 Kraken 手动仓位加仓",
+  );
+  check(
+    positive(size) && up(size, r.step) === size && size >= minimum(r),
+    "加仓数量不符合合约步长或最小数量",
+  );
+  check(
+    rounded(size + l.left) * r.price <= p.cap,
+    "加仓后总名义价值超过原单上限",
+  );
 }
 export function nextTicket(
   p: Plan,
@@ -294,7 +321,21 @@ export function nextTicket(
     const last = l.taken >= tp.length - 1;
     const stop =
       s.forceClose || profit <= p.stop || (l.trailing && profit <= p.floor);
-    if (!stop && profit < tp[l.taken]) return;
+    const addition = s.addition;
+    delete s.addition;
+    if (!stop && profit < tp[l.taken]) {
+      if (!addition) return;
+      check(now <= addition.expires, "加仓请求过期，未提交");
+      checkAddition(p, s, r, addition.size);
+      return {
+        id: id(),
+        side: l.side,
+        close: false,
+        size: addition.size,
+        key: "ADD",
+        sent: now,
+      };
+    }
     const part = rounded(
       Math.floor(l.original / tp.length / r.step + 1e-9) * r.step,
     );
@@ -371,9 +412,17 @@ export function settle(
     ...s.history,
   ].slice(0, 100);
   if (!filled) {
-    s.paused = true;
+    if (t.key !== "ADD") s.paused = true;
     s.error = "订单终止，未成交";
     if (p.mode === "MANUAL" && !s.leg) s.done = true;
+  } else if (t.key === "ADD") {
+    const l = s.leg;
+    check(l && !t.close && t.side === l.side && !l.taken, "加仓回报与持仓不符");
+    const total = rounded(l.left + filled);
+    l.price = rounded((l.price * l.left + price * filled) / total);
+    l.left = l.original = total;
+    s.lastAt = Math.max(Date.now(), (s.lastAt ?? 0) + 1);
+    s.last = price;
   } else if (!t.close) {
     s.leg = {
       side: t.side,
@@ -391,7 +440,8 @@ export function settle(
     s.leg.left = rounded(s.leg.left - filled);
     if (filled === t.size) {
       s.leg.taken++;
-      if(p.split && p.trail && s.leg.taken===p.parts-1) s.leg.trailing=true;
+      if (p.split && p.trail && s.leg.taken === p.parts - 1)
+        s.leg.trailing = true;
     }
     if (s.leg.left <= 1e-10) {
       delete s.leg;
