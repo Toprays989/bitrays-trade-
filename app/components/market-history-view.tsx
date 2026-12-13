@@ -3,6 +3,7 @@
 /* eslint-disable react-hooks/set-state-in-effect -- Tabs initialize from the asynchronously loaded live contract pool. */
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { KrakenQuotes } from "./kraken-quotes";
 import type { FormEvent } from "react";
 import { readJsonResponse } from "../client/runtime";
 import type { ContractPoolItem } from "./contract-pool-view";
@@ -302,6 +303,7 @@ export function MarketHistoryView({
 
   return (
     <div className="market-history-workspace">
+      <KrakenQuotes refreshVersion={refreshVersion} />
       <section className="panel market-history-controls">
         <div className="panel-head">
           <div>
