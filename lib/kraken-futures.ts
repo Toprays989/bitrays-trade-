@@ -1,0 +1,96 @@
+type Credentials = { apiKey: string; secret: string };
+type Resource = "openpositions" | "openorders";
+
+export type FuturesPosition = {
+  symbol: string;
+  side: "long" | "short";
+  size: number;
+  price: number;
+};
+
+export type FuturesOrder = {
+  symbol: string;
+  side: "buy" | "sell";
+  orderType: string;
+  filledSize: number;
+  unfilledSize: number;
+  reduceOnly: boolean;
+};
+
+export type FuturesSnapshot = {
+  positions: FuturesPosition[];
+  orders: FuturesOrder[];
+  receivedAt: number;
+};
+
+export async function signFuturesRead(secret: string, resource: Resource) {
+  const key = await crypto.subtle.importKey(
+    "raw", Uint8Array.from(atob(secret), (c) => c.charCodeAt(0)),
+    { name: "HMAC", hash: "SHA-512" }, false, ["sign"],
+  );
+  // GET requests here have no query string or optional nonce.
+  const path = new TextEncoder().encode("/api/v3/" + resource);
+  const digest = await crypto.subtle.digest("SHA-256", path);
+  const signature = await crypto.subtle.sign("HMAC", key, digest);
+  return btoa(String.fromCharCode(...new Uint8Array(signature)));
+}
+
+function validAmount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object") throw new Error("Kraken 数据异常");
+  return value as Record<string, unknown>;
+}
+
+function rows(value: unknown, key: "openPositions" | "openOrders"): unknown[] {
+  const result = record(value);
+  const entries = result[key];
+  if (result.result !== "success" || !Array.isArray(entries)) {
+    throw new Error("Kraken 查询失败");
+  }
+  return entries;
+}
+
+export function parseFuturesSnapshot(positions: unknown, orders: unknown): FuturesSnapshot {
+  return {
+    receivedAt: Date.now(),
+    positions: rows(positions, "openPositions").map((item): FuturesPosition => {
+      const { symbol, side, size, price } = record(item);
+      if (typeof symbol !== "string" || !symbol || (side !== "long" && side !== "short") ||
+          !validAmount(size) || !validAmount(price)) throw new Error("Kraken 持仓数据异常");
+      return { symbol, side, size, price };
+    }),
+    orders: rows(orders, "openOrders").map((item): FuturesOrder => {
+      const { symbol, side, orderType, filledSize, unfilledSize, reduceOnly } = record(item);
+      if (typeof symbol !== "string" || !symbol || (side !== "buy" && side !== "sell") ||
+          typeof orderType !== "string" || !validAmount(filledSize) ||
+          !validAmount(unfilledSize) || typeof reduceOnly !== "boolean") {
+        throw new Error("Kraken 挂单数据异常");
+      }
+      return { symbol, side, orderType, filledSize, unfilledSize, reduceOnly };
+    }),
+  };
+}
+
+async function readResource(credentials: Credentials, resource: Resource) {
+  const authent = await signFuturesRead(credentials.secret, resource);
+  const response = await fetch("https://futures.kraken.com/derivatives/api/v3/" + resource, {
+    method: "GET",
+    headers: { APIKey: credentials.apiKey, Authent: authent },
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error("Kraken HTTP " + response.status);
+  return response.json();
+}
+
+export async function readFuturesSnapshot(credentials: Credentials) {
+  const [positions, orders] = await Promise.all([
+    readResource(credentials, "openpositions"),
+    readResource(credentials, "openorders"),
+  ]);
+  return parseFuturesSnapshot(positions, orders);
+}

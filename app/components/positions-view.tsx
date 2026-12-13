@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { summarizePositionExposure } from "../../lib/position-exposure";
+import { KrakenFuturesSnapshot } from "./kraken-futures-snapshot";
 import { resolveMinimumNotionalExitPolicy } from "../../lib/order-quantity";
 import {
   liveExecutedRiskPlanSummary,
@@ -66,6 +67,7 @@ function stablePositionCompare(
 }
 
 type PositionsViewProps = {
+  showKraken: boolean;
   livePositions: LivePosition[];
   positionsLoaded: boolean;
   strategyNames: Record<number, string>;
@@ -235,6 +237,7 @@ function entryProbeLabel(probe: PositionMicrostructureView["entryProbe"]) {
 }
 
 export function PositionsView({
+  showKraken,
   livePositions,
   positionsLoaded,
   strategyNames,
@@ -340,6 +343,7 @@ export function PositionsView({
 
   return (
       <div className="work-page">
+        {showKraken && <KrakenFuturesSnapshot />}
         <section className="panel control-panel live-position-panel">
           <div className="panel-head">
             <div>
