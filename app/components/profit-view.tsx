@@ -1,4 +1,5 @@
 "use client";
+import { TradeRefresh } from "./trade-controls";
 
 import { DeskLedger } from "./desk-ledger";
 import { useMemo, useState, type ReactNode } from "react";
@@ -305,24 +306,14 @@ export function ProfitView({
               warning={systemRows.length > 0}
             />
           </TabButton>
-          <button
-            className="position-history-refresh"
-            type="button"
-            onClick={() =>
-              void (
-                tab === "FEES"
-                  ? syncReductionSettlements()
-                  : loadPositions()
-              )
-            }
-            disabled={positionsBusy}
-          >
-            {positionsBusy
-              ? "同步中…"
-              : tab === "FEES"
-                ? "立即核对成交明细"
-                : "刷新"}
-          </button>
+          {tab === "FEES" ? (
+            <button className="position-history-refresh" type="button"
+              onClick={() => void syncReductionSettlements()} disabled={positionsBusy}>
+              {positionsBusy ? "核对中…" : "立即核对成交明细"}
+            </button>
+          ) : (
+            <TradeRefresh busy={positionsBusy} scope="收益记录" onClick={() => void loadPositions()} />
+          )}
         </div>
 
         {tab !== "SYSTEM" && (

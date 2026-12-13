@@ -1,4 +1,5 @@
 "use client";
+import { TradeRefresh } from "./trade-controls";
 
 import { DeskLedger } from "./desk-ledger";
 import { PositionTableHead } from "./position-table-head";
@@ -378,14 +379,7 @@ export function PositionsView({
                     : "正在同步仓位…"}
                 </span>
               </div>
-              <button
-                onClick={() => void loadPositions()}
-                disabled={positionsBusy}
-                aria-busy={positionsBusy}
-                className="position-refresh-button"
-              >
-                刷新实盘仓位
-              </button>
+              <TradeRefresh busy={positionsBusy} scope="实盘仓位" onClick={() => void loadPositions()} />
               <span className="source-tag danger-source">
                 LIVE {positionsLoaded ? open.length : "同步中"}
               </span>

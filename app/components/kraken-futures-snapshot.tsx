@@ -1,4 +1,5 @@
 "use client";
+import { TradeRefresh } from "./trade-controls";
 
 import {deskGross} from "../../lib/desk-ledger";
 import { PositionTableHead } from "./position-table-head";
@@ -173,7 +174,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
     }
   }
   return (
-    <section className="panel control-panel live-position-panel">
+    <section className="panel control-panel live-position-panel trade-kraken">
       <div className="panel-head">
         <div>
           <h2>{accountId} · Kraken 合约</h2>
@@ -182,14 +183,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
             标记价格触发，以交易所实际挂单为准。预估浮盈亏未计手续费及资金费。
           </p>
         </div>
-        <button
-          type="button"
-          className="primary-btn"
-          disabled={busy}
-          onClick={refresh}
-        >
-          {busy ? "查询中…" : "查询持仓与挂单"}
-        </button>
+        <TradeRefresh busy={busy} scope="Kraken 持仓与挂单" onClick={refresh} />
       </div>
       {error && <p role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}
@@ -210,6 +204,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
             接收时间 {new Date(snapshot.receivedAt).toLocaleString()} · 持仓{" "}
             {snapshot.positions.length} · 挂单 {snapshot.orders.length}
           </p>
+          {!snapshot.positions.length && !snapshot.orders.length && !error && <p className="trade-empty">暂无持仓或挂单</p>}
           {snapshot.positions.length > 0 && (
             <table>
               <PositionTableHead />
@@ -482,7 +477,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
             </table>
           )}
           {snapshot.orders.length > 0 && (
-            <table>
+            <table className="trade-working-orders">
               <thead>
                 <tr>
                   <th>挂单合约</th>

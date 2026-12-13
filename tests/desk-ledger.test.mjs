@@ -77,3 +77,13 @@ test("a limit and requested size are never recorded as fills", () => {
   assert.equal(row().requested, 2);
   assert.equal(row().settled, false);
 });
+
+test("missing history preserves position visibility without inventing a zero profit", () => {
+  const job = {
+    config: {},
+    state: { leg: { left: 0.03, price: 89.36, side: "LONG" } },
+  };
+  assert.equal(deskGross(job), undefined);
+  assert.equal(deskLedger(job, 100).position.left, 0.03);
+  assert.equal(deskGross({ ...job, state: { history: [] } }), 0);
+});

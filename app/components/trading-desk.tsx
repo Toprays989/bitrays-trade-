@@ -1,4 +1,5 @@
 "use client";
+import { TradeRefresh } from "./trade-controls";
 import { useEffect, useState, useRef } from "react";
 import type {
   ExchangeCredential,
@@ -197,6 +198,8 @@ export function TradingDesk({
     [editing, setEditing] = useState<Job>();
   const [rule, setRule] = useState<Rule>(),
     [bars, setBars] = useState<Bar[]>([]);
+  const [refreshing, setRefreshing] = useState(true);
+  const [listState, setListState] = useState<"loading" | "ready" | "error">("loading");
   const [jobs, setJobs] = useState<Job[]>([]),
     [online, setOnline] = useState(false);
   const [error, setError] = useState(""),
@@ -281,16 +284,25 @@ export function TradingDesk({
     }
   }, [first, form.credentialId, grid]);
   useEffect(() => {
-    let alive = true;
+    let alive = true, pending = false;
     async function poll() {
+      if (pending) return;
+      pending = true;
       try {
         const data = await api<{ jobs: Job[]; online: boolean }>();
         if (alive) {
           setJobs(data.jobs);
+          setListState("ready");
           setOnline(data.online);
         }
       } catch {
-        if (alive) setOnline(false);
+        if (alive) {
+          setOnline(false);
+          setListState("error");
+        }
+      } finally {
+        pending = false;
+        if (alive) setRefreshing(false);
       }
     }
     void poll();
@@ -435,9 +447,7 @@ export function TradingDesk({
     }
   }
   const refreshButton = (
-    <button className="secondary-btn" onClick={() => reload((x) => x + 1)}>
-      刷新
-    </button>
+    <TradeRefresh busy={refreshing} scope={grid ? "网格列表" : "手动下单"} onClick={() => { setRefreshing(true); reload((x) => x + 1); }} />
   );
   const qty = q
     ? grid
@@ -651,7 +661,7 @@ export function TradingDesk({
         )}
       </div>
       <p className="td-hint">
-        最新价 {fmt(q?.price)} · 最小数量 {fmt(min)} · 步长 {fmt(q?.step)} ·
+        {usd ? "标记价" : "最新价"} {fmt(q?.price)} · 最小数量 {fmt(min)} · 步长 {fmt(q?.step)} ·
         预计名义价值{" "}
         {fmt(
           q ? qty * (form.type === "LIMIT" ? form.price : q.price) : undefined,
@@ -984,8 +994,8 @@ export function TradingDesk({
       <section className="panel td-panel">
         <header>
           <h2>{grid ? "网格自动下单" : "手动下单记录"}</h2>
-          <span className={online ? "positive" : "negative"}>
-            {online ? "执行器在线" : "执行器离线"}
+          <span className="trade-state" data-tone={listState !== "ready" ? "pending" : online ? "ok" : "error"}>
+            {listState === "loading" ? "同步中…" : listState === "error" ? "执行器状态未知" : online ? "执行器在线" : "执行器离线"}
           </span>
           {refreshButton}
           {grid && (
@@ -1004,7 +1014,8 @@ export function TradingDesk({
           </p>
         )}
         {grid && !open && message}
-        <div className="td-scroll">
+        {listState === "error" && <p role="alert" className="td-warn">列表刷新失败，已有记录可能过期。请刷新核对后再操作。</p>}
+        <div className="td-scroll" role="region" aria-label={grid ? "网格列表" : "手动委托列表"} tabIndex={0}>
           <table>
             <thead>
               <tr>
@@ -1044,13 +1055,8 @@ export function TradingDesk({
                 const state = (
                   <td>
                     <span
-                      className={
-                        s.error
-                          ? "negative"
-                          : s.paused || s.done
-                            ? "muted"
-                            : "positive"
-                      }
+                      className="trade-state"
+                      data-tone={s.error ? "error" : s.ticket ? "pending" : s.paused || s.done ? "neutral" : "ok"}
                     >
                       {status(s)}
                     </span>
@@ -1180,7 +1186,7 @@ export function TradingDesk({
             </tbody>
           </table>
         </div>
-        {!list.length && (
+        {listState === "ready" && !list.length && (
           <p className="td-empty">{grid ? "暂无网格配置" : "暂无委托记录"}</p>
         )}
         {list
@@ -1194,8 +1200,8 @@ export function TradingDesk({
                   {s.ticket.exchangeId ?? "尚未收到交易所订单号"}
                 </p>
               )}
-              {!s.history.length && !s.ticket && <p>暂无回报</p>}
-              {s.history.map((x) => (
+              {!Array.isArray(s.history) ? <p role="alert">历史回报暂不可用</p> : !s.history.length && !s.ticket && <p>暂无回报</p>}
+              {Array.isArray(s.history) && s.history.map((x) => (
                 <p key={x.id}>
                   {date(x.time)} · {x.close ? "平仓" : "开仓"} · {x.id} ·{" "}
                   {x.status} · {fmt(x.size)} @ {fmt(x.price)}

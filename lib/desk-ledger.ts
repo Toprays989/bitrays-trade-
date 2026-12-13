@@ -1,6 +1,7 @@
 import type { Job } from "./desk-plan";
 
 export function deskGross(job: Job) {
+  if (!Array.isArray(job.state.history)) return undefined;
   const closed = deskLedger(job, Date.now()).orders.filter(
     (o) =>
       o.settled &&
@@ -17,7 +18,7 @@ export function deskLedger(job: Job, now: number) {
   const { config: p, state: s } = job;
   // History is newest first. Native fill snapshots are cumulative.
   const seen = new Set<string>();
-  const events = s.history
+  const events = (Array.isArray(s.history) ? s.history : [])
     .filter((e) => {
       if (seen.has(e.id)) return false;
       seen.add(e.id);

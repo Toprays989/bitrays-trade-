@@ -12525,3 +12525,166 @@ nav::-webkit-scrollbar-thumb {
 .position-loss, .live-position-panel .position-loss :is(b,small) { color: #e23b46 !important; }
 .position-history-page .positive {color:#079455!important}
 .position-history-page .negative {color:#e23b46!important}
+
+/* Shared controls for live positions, orders, profit and the trading desk. */
+button.trade-refresh, .trade-ledger :is(.trade-clear,.trade-more),
+.trade-ledger .trade-filters :is(select,input) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--soft);
+  font: 500 13px/1.45 var(--font-ui);
+  white-space: nowrap;
+}
+button.trade-refresh { flex: none; min-width: 94px; }
+.position-history-workspace button.trade-refresh { margin-inline-start: auto; }
+button.trade-refresh:hover:enabled, .trade-ledger button:hover:enabled {
+  background: var(--surface2);
+  border-color: #828bf4;
+  color: var(--text);
+}
+:is(.trade-refresh,.trade-ledger :is(button,select,input),.trade-ledger .data-table,.trade-orders .data-table,.td-scroll):focus-visible {
+  outline: 2px solid #737bfa;
+  outline-offset: 2px;
+}
+.trade-ledger, .trade-orders, .live-position-panel { min-width: 0; max-width: 100%; }
+:is(.trade-ledger,.trade-orders,.live-position-panel) > .panel-head {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 12px;
+  height: auto;
+}
+:is(.trade-ledger,.trade-orders,.live-position-panel) > .panel-head > div:first-child { flex: 1 1 300px; min-width: 0; }
+:is(.trade-ledger,.trade-orders,.live-position-panel) > .panel-head p {
+  white-space: normal;
+  line-height: 1.65;
+  color: var(--soft);
+}
+:is(.trade-orders,.live-position-panel) :is(.detail-account-toolbar,.panel-actions),
+.trade-filters, .trade-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.trade-filters { padding-block: 14px; }
+.trade-ledger .trade-filters input { min-width: 0; flex: 1 1 210px; max-width: 360px; }
+.trade-ledger .trade-filters select { max-width: 100%; }
+.trade-ledger .account-filter { min-width: 0; max-width: 100%; }
+.trade-summary, .trade-kraken .data-table > p:first-child {
+  margin: 0;
+  padding: 11px 14px;
+  background: var(--surface2);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+.trade-summary strong { color: var(--text); }
+.trade-summary .trade-total { border-inline-start: 1px solid var(--line); padding-inline-start: 12px; }
+.trade-ledger > .data-table, .trade-orders > .data-table {
+  max-height: 60vh;
+  margin: 14px 0 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  overflow: auto;
+}
+:is(.trade-ledger,.trade-orders) .data-table table { border-collapse: separate; border-spacing: 0; }
+:is(.trade-ledger,.trade-orders) .data-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 40px;
+  color: var(--soft);
+  background: var(--surface2);
+  white-space: nowrap;
+}
+:is(.trade-ledger,.trade-orders,.live-position-panel,.td-page,.position-history-workspace) table {
+  font-variant-numeric: tabular-nums;
+}
+.trade-ledger .data-table td { padding: 12px 14px; line-height: 1.55; color: var(--text); }
+.trade-ledger .data-table td small { display: block; color: var(--soft); margin-top: 3px; }
+.trade-ledger .data-table td:last-child { white-space: normal; overflow-wrap: anywhere; min-width: 140px; }
+.trade-ledger .trade-more { display: flex; margin: 14px auto 0; }
+.trade-ledger [role="alert"] { color: var(--danger, #dc3948); }
+.trade-kraken .trade-empty, .trade-ledger .data-table .empty-table-cell { text-align: center; padding: 32px 8px; color: var(--muted); }
+.trade-kraken > .data-table { min-height: 0; }
+.trade-kraken > .data-table table.trade-working-orders { table-layout: auto; min-width: 710px; }
+.trade-kraken .data-table table.trade-working-orders th { width: auto; }
+.trade-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--soft);
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 9%, var(--surface));
+}
+.trade-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.trade-state[data-tone="ok"] { color: #30c990; }
+.trade-state[data-tone="pending"] { color: #ffbd55; }
+.trade-state[data-tone="error"] { color: #ff7982; }
+.light .trade-state[data-tone="ok"] { color: #06774c; }
+.light .trade-state[data-tone="pending"] { color: #995604; }
+.light .trade-state[data-tone="error"] { color: #bb2635; }
+@media (max-width: 1200px) {
+  .live-position-panel > .data-table { overflow-x: auto !important; }
+  .live-position-panel > .data-table table { min-width: 1020px; }
+  .trade-orders .filterbar { display: flex; flex-wrap: wrap; height: auto; gap: 8px; }
+}
+@media (max-width: 680px) {
+  .trade-filters > * { flex: 1 1 130px; }
+  .trade-ledger .trade-filters input { max-width: none; flex-basis: 100%; }
+  .trade-summary .trade-total { padding: 0; border: 0; flex-basis: 100%; }
+  .trade-orders .filterbar > *, .trade-orders .filterbar input { max-width: 100%; min-width: 0; }
+  .td-page .td-scroll :is(th,td):last-child { position: static; box-shadow: none; }
+}
+@media (max-width: 680px) {
+  .trade-ledger .data-table table,
+  .trade-ledger .data-table tbody,
+  .trade-ledger .data-table tr {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .trade-ledger .data-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .trade-ledger .data-table tr + tr { border-top: 1px solid var(--line); }
+  .trade-ledger .data-table tr td[data-label] {
+    display: flow-root;
+    height: auto;
+    padding: 6px 12px;
+    border: 0;
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .trade-ledger .data-table tr td:first-child {
+    text-align: left;
+    background: var(--surface2);
+    padding-block: 10px;
+  }
+  .trade-ledger .data-table tr td:last-child { padding-bottom: 12px; }
+  .trade-ledger .data-table td[data-label]:not(:first-child)::before {
+    content: attr(data-label);
+    float: left;
+    color: var(--soft);
+    margin-right: 10px;
+    font-size: 12px;
+  }
+}

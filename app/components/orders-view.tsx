@@ -1,4 +1,5 @@
 "use client";
+import { TradeRefresh } from "./trade-controls";
 
 import { DeskLedger } from "./desk-ledger";
 import { useState, type ReactNode } from "react";
@@ -69,11 +70,11 @@ export function OrdersView({
         (purposeFilter === "ALL" || order.purpose === purposeFilter),
     );
     const filledCount = scoped.filter(
-      (order) => ["FILLED", "SUBMITTED"].includes(order.status),
+      (order) => order.status === "FILLED",
     ).length;
     const pendingCount = scoped.filter(
       (order) =>
-        ["PENDING", "NEW", "PARTIALLY_FILLED", "CANCEL_PENDING"].includes(
+        ["PENDING", "SUBMITTED", "NEW", "PARTIALLY_FILLED", "CANCEL_PENDING"].includes(
           order.status,
         ),
     ).length;
@@ -81,8 +82,9 @@ export function OrdersView({
       (order) => order.status === "EXECUTION_UNKNOWN",
     ).length;
     const statusLabel = (status: LiveOrderEvent["status"]) =>
-      status === "FILLED" || status === "SUBMITTED"
+      status === "FILLED"
         ? "已全部成交"
+        : status === "SUBMITTED" ? "已提交"
         : status === "PARTIALLY_FILLED"
           ? "已部分成交"
           : status === "NEW"
@@ -98,12 +100,12 @@ export function OrdersView({
           : status === "REJECTED"
             ? "已拒绝"
             : status === "EXECUTION_UNKNOWN"
-              ? "状态待人工核对"
+              ? "状态待核对"
               : "已接受";
     return (
       <div className="work-page">
       {deskLive && <DeskLedger kind="orders" account={portfolioAccountFilter} filter={accountFilterControl} />}
-        <section className="panel control-panel">
+        <section className="panel control-panel trade-orders">
           <div className="panel-head">
             <div>
               <h2>Binance 实盘订单</h2>
@@ -114,12 +116,7 @@ export function OrdersView({
                 {accountFilterControl}
                 <span>当前 {visible.length} 笔</span>
               </div>
-              <button
-                onClick={() => void loadLiveOrders()}
-                disabled={loadingOrders}
-              >
-                {loadingOrders ? "同步中…" : "刷新订单"}
-              </button>
+              <TradeRefresh busy={loadingOrders} scope="订单" onClick={() => void loadLiveOrders()} />
             </div>
           </div>
           <div className="order-status-strip">
@@ -139,14 +136,15 @@ export function OrdersView({
               <input
                 value={orderQuery}
                 onChange={(event) => setOrderQuery(event.target.value)}
-                placeholder="订单号 / 合约"
+                type="search" aria-label="搜索币安订单" placeholder="搜索合约或订单号"
               />
             </label>
             <select
-              value={orderStatus}
+              aria-label="订单状态" value={orderStatus}
               onChange={(event) => setOrderStatus(event.target.value)}
             >
               <option value="ALL">全部状态</option>
+              <option value="SUBMITTED">已提交</option>
               <option value="FILLED">已全部成交</option>
               <option value="PARTIALLY_FILLED">已部分成交</option>
               <option value="NEW">交易所挂单中</option>
@@ -158,25 +156,25 @@ export function OrdersView({
               <option value="EXECUTION_UNKNOWN">状态待核对</option>
             </select>
             <select
-              value={purposeFilter}
+              aria-label="订单用途" value={purposeFilter}
               onChange={(event) => setPurposeFilter(event.target.value)}
             >
               <option value="ALL">全部类型</option>
               <option value="ENTRY">开仓</option>
-              <option value="ADDITION">补仓</option>
+              <option value="ADDITION">加仓</option>
               <option value="REDUCTION">平仓</option>
               <option value="UNKNOWN">历史未归属</option>
             </select>
             <select
-              value={orderDateRange}
+              aria-label="订单时间范围" value={orderDateRange}
               onChange={(event) => setOrderDateRange(event.target.value)}
             >
-              <option value="1">今日</option>
+              <option value="1">近 24 小时</option>
               <option value="7">近 7 天</option>
               <option value="30">近 30 天</option>
             </select>
           </div>
-          <div className="data-table">
+          <div className="data-table" role="region" aria-label="币安订单列表" tabIndex={0}>
             <table>
               <thead>
                 <tr>
@@ -236,13 +234,16 @@ export function OrdersView({
                     </td>
                     <td>
                       <span
-                        className={`source-tag ${order.status === "FILLED" || order.status === "SUBMITTED" ? "auto" : order.status === "REJECTED" || order.status === "EXPIRED" || order.status === "EXECUTION_UNKNOWN" ? "danger-source" : "protect"}`}
+                        className="trade-state"
+                        data-tone={order.status === "FILLED" ? "ok"
+                          : ["REJECTED", "EXECUTION_UNKNOWN"].includes(order.status) ? "error"
+                          : ["CANCELED", "EXPIRED"].includes(order.status) ? "neutral" : "pending"}
                       >
                         {statusLabel(order.status)}
                       </span>
                     </td>
                     <td>
-                      {["PENDING", "NEW", "PARTIALLY_FILLED"].includes(
+                      {["PENDING", "SUBMITTED", "NEW", "PARTIALLY_FILLED"].includes(
                         order.status,
                       ) && order.expiresAt
                         ? `${Math.max(0, Math.ceil((new Date(order.expiresAt).getTime() - currentTime) / 1000))} 秒`

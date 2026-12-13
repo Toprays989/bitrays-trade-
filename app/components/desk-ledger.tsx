@@ -1,4 +1,5 @@
 "use client";
+import { TradeRefresh } from "./trade-controls";
 import { useState, useEffect, type ReactNode } from "react";
 import { deskLedger } from "../../lib/desk-ledger";
 import type { Job } from "../../lib/desk-plan";
@@ -17,7 +18,8 @@ const pnl = (v?: number) => (
   </b>
 );
 const statuses: Record<string, string> = {
-  FILLED: "已成交",
+  FILLED: "已全部成交",
+  EXPIRED_IN_MATCH: "已过期",
   CANCELLED: "已撤销",
   CANCELED: "已撤销",
   EXPIRED: "已过期",
@@ -36,6 +38,8 @@ export function DeskLedger({
     [error, setError] = useState(""),
     [serverNow, setServerNow] = useState(0),
     [updated, setUpdated] = useState(0),
+    [refreshing, setRefreshing] = useState(true),
+    [status, setStatus] = useState("ALL"),
     [refresh, setRefresh] = useState(0),
     [query, setQuery] = useState(""),
     [mode, setMode] = useState("ALL"),
@@ -63,6 +67,7 @@ export function DeskLedger({
         if (alive) setError("交易记录刷新失败，请重试");
       } finally {
         busy = false;
+        if (alive) setRefreshing(false);
       }
     }
     void load();
@@ -87,10 +92,11 @@ export function DeskLedger({
     planName?: string;
     id?: string;
     exchangeId?: string;
+    plan: string;
   }) =>
     (account === "ALL" || account === x.accountId) &&
     (mode === "ALL" || mode === x.mode) &&
-    [x.accountId, x.symbol, x.planName, x.id, x.exchangeId]
+    [x.accountId, x.symbol, x.planName, x.plan, x.id, x.exchangeId]
       .join(" ")
       .toUpperCase()
       .includes(query.trim().toUpperCase());
@@ -105,10 +111,38 @@ export function DeskLedger({
         kind !== "profit" ||
         (x.settled && x.close && x.size > 0 && x.price > 0),
     )
+    .filter(
+      (x) =>
+        kind !== "orders" ||
+        status === "ALL" ||
+        (status === "OPEN"
+          ? !x.settled && x.status !== "待核对"
+          : status === "FILLED"
+            ? x.status === "FILLED" || x.status === "已成交"
+            : status === "CHECK"
+              ? ["待核对", "REJECTED"].includes(x.status)
+              : [
+                  "CANCELED",
+                  "CANCELLED",
+                  "EXPIRED",
+                  "EXPIRED_IN_MATCH",
+                ].includes(x.status)),
+    )
     .sort((a, b) => b.time - a.time);
   const profit = kind === "profit",
     book = kind === "positions",
     rows = book ? positions : orders;
+  const columns = book
+    ? ["仓位 / 来源", "数量", "计划均价", "标记价", "浮动盈亏", "异常"]
+    : [
+        "合约 / 来源",
+        "记录时间",
+        "用途",
+        profit ? "成交量" : "成交量 / 委托量",
+        profit ? "成交均价 / 成本" : "成交均价 / 委托信息",
+        profit ? "已实现毛盈亏" : "状态",
+        "订单号",
+      ];
   const label = (x: (typeof positions)[number] | (typeof orders)[number]) => (
     <>
       <strong>
@@ -124,7 +158,7 @@ export function DeskLedger({
     </>
   );
   return (
-    <section className="panel control-panel">
+    <section className="panel control-panel trade-ledger">
       <div className="panel-head">
         <div>
           <h2>
@@ -140,29 +174,59 @@ export function DeskLedger({
               "偏差按成交均价对比下单信号价计算，正值表示成交更贵或卖价更低。"}
           </p>
         </div>
-        <div className="panel-actions">
-          {filter}
+        <TradeRefresh
+          busy={refreshing}
+          scope="手动与网格记录"
+          onClick={() => {
+            setRefreshing(true);
+            setRefresh((v) => v + 1);
+          }}
+        />
+      </div>
+      <div className="trade-filters">
+        {filter}
+        <select
+          aria-label="计划来源"
+          value={mode}
+          onChange={(e) => setMode(e.target.value)}
+        >
+          <option value="ALL">全部来源</option>
+          <option value="MANUAL">手动</option>
+          <option value="GRID">网格</option>
+        </select>
+        {kind === "orders" && (
           <select
-            aria-label="计划来源"
-            value={mode}
-            onChange={(e) => setMode(e.target.value)}
+            aria-label="手动与网格订单状态"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
           >
-            <option value="ALL">全部来源</option>
-            <option value="MANUAL">手动</option>
-            <option value="GRID">网格</option>
+            <option value="ALL">全部状态</option>
+            <option value="OPEN">处理中</option>
+            <option value="FILLED">已全部成交</option>
+            <option value="CLOSED">已撤销或过期</option>
+            <option value="CHECK">待核对或已拒绝</option>
           </select>
-          <input
-            placeholder="合约、计划或订单号"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <button
-            className="primary-btn"
-            onClick={() => setRefresh((v) => v + 1)}
-          >
-            刷新
-          </button>
-        </div>
+        )}
+        <input
+          type="search"
+          aria-label="搜索手动与网格记录"
+          placeholder={book ? "搜索合约或计划" : "搜索合约、计划或订单号"}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <button
+          type="button"
+          className="trade-clear"
+          disabled={!query && mode === "ALL" && status === "ALL"}
+          onClick={() => {
+            setQuery("");
+            setMode("ALL");
+            setStatus("ALL");
+            setLimit(20);
+          }}
+        >
+          清除本栏筛选
+        </button>
       </div>
       {error ? (
         <p role="alert">{error}</p>
@@ -170,8 +234,18 @@ export function DeskLedger({
         <p>加载中…</p>
       ) : (
         <>
-          <p>
-            {new Date(updated).toLocaleTimeString()} · {rows.length} 条　
+          {jobs.some(
+            (job) =>
+              (account === "ALL" || job.config.accountId === account) &&
+              (mode === "ALL" || job.config.mode === mode) &&
+              !Array.isArray(job.state.history),
+          ) && <p role="alert">部分计划缺少历史回报，仅显示可用数据。</p>}
+          <div className="trade-summary">
+            <strong>{rows.length} 条记录</strong>
+            <span>
+              更新于{" "}
+              {new Date(updated).toLocaleTimeString("zh-CN", { hour12: false })}
+            </span>
             {kind !== "orders" && rows.some((x) => x.gross == null) && (
               <span>行情或成本缺失，合计仅含可计算记录　</span>
             )}
@@ -181,36 +255,24 @@ export function DeskLedger({
                   (x) => unit(x.venue) === u && x.gross != null,
                 );
                 return values.length ? (
-                  <span key={u}>
+                  <span className="trade-total" key={u}>
+                    {profit ? "已实现毛盈亏" : "浮动盈亏"}　
                     {pnl(values.reduce((sum, x) => sum + (x.gross ?? 0), 0))}{" "}
                     {u}　
                   </span>
                 ) : null;
               })}
-          </p>
-          <div className="data-table">
+          </div>
+          <div
+            className="data-table"
+            role="region"
+            aria-label="手动与网格明细"
+            tabIndex={0}
+          >
             <table>
               <thead>
                 <tr>
-                  {(book
-                    ? [
-                        "仓位 / 来源",
-                        "数量",
-                        "计划均价",
-                        "标记价",
-                        "浮动盈亏",
-                        "异常",
-                      ]
-                    : [
-                        "合约 / 来源",
-                        "记录时间",
-                        "用途",
-                        profit ? "成交量" : "成交量 / 委托量",
-                        profit ? "成交均价 / 成本" : "成交均价 / 委托信息",
-                        profit ? "已实现毛盈亏" : "状态",
-                        "订单号",
-                      ]
-                  ).map((t) => (
+                  {columns.map((t) => (
                     <th key={t}>{t}</th>
                   ))}
                 </tr>
@@ -219,28 +281,28 @@ export function DeskLedger({
                 {book
                   ? positions.slice(0, limit).map((x) => (
                       <tr key={x.plan}>
-                        <td>{label(x)}</td>
-                        <td>{x.left}</td>
-                        <td>{fmt(x.price)}</td>
-                        <td>{fmt(x.mark)}</td>
-                        <td>
+                        <td data-label={columns[0]}>{label(x)}</td>
+                        <td data-label={columns[1]}>{x.left}</td>
+                        <td data-label={columns[2]}>{fmt(x.price)}</td>
+                        <td data-label={columns[3]}>{fmt(x.mark)}</td>
+                        <td data-label={columns[4]}>
                           {pnl(x.gross)} {unit(x.venue)}
                         </td>
-                        <td>{x.error || "—"}</td>
+                        <td data-label={columns[5]}>{x.error || "—"}</td>
                       </tr>
                     ))
                   : orders.slice(0, limit).map((x) => (
                       <tr key={x.plan + x.id}>
-                        <td>{label(x)}</td>
-                        <td>
+                        <td data-label={columns[0]}>{label(x)}</td>
+                        <td data-label={columns[1]}>
                           {x.time ? new Date(x.time).toLocaleString() : "—"}
                         </td>
-                        <td>{x.purpose}</td>
-                        <td>
+                        <td data-label={columns[2]}>{x.purpose}</td>
+                        <td data-label={columns[3]}>
                           {x.size}
                           {!profit && <> / {x.requested ?? "—"}</>}
                         </td>
-                        <td>
+                        <td data-label={columns[4]}>
                           {fmt(x.price || undefined)} {unit(x.venue)}
                           {!profit && x.limit != null && (
                             <small>限价 {fmt(x.limit)}</small>
@@ -257,16 +319,29 @@ export function DeskLedger({
                           )}
                           {profit && <small>成本 {fmt(x.basis)}</small>}
                         </td>
-                        <td>
+                        <td data-label={columns[5]}>
                           {profit ? (
                             <>
                               {pnl(x.gross)} {unit(x.venue)}
                             </>
                           ) : (
-                            (statuses[x.status] ?? x.status)
+                            <span
+                              className="trade-state"
+                              data-tone={
+                                ["REJECTED", "待核对"].includes(x.status)
+                                  ? "error"
+                                  : ["FILLED", "已成交"].includes(x.status)
+                                    ? "ok"
+                                    : x.settled
+                                      ? "neutral"
+                                      : "pending"
+                              }
+                            >
+                              {statuses[x.status] ?? x.status}
+                            </span>
                           )}
                         </td>
-                        <td>
+                        <td data-label={columns[6]}>
                           {x.exchangeId || "—"}
                           <small>{x.id}</small>
                         </td>
@@ -283,7 +358,13 @@ export function DeskLedger({
             </table>
           </div>
           {rows.length > limit && (
-            <button onClick={() => setLimit(limit + 30)}>加载更多</button>
+            <button
+              type="button"
+              className="trade-more"
+              onClick={() => setLimit(limit + 30)}
+            >
+              加载更多（已显示 {limit} / {rows.length}）
+            </button>
           )}
         </>
       )}
