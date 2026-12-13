@@ -1,3 +1,4 @@
+import { deskConflict } from "../../../../lib/desk-guard";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { isExchange } from "../../../../lib/account-exchange";
 import { getDb } from "../../../../db";
@@ -180,6 +181,8 @@ export async function DELETE(request: Request) {
   const [account] = await db.select().from(tradingAccounts).where(and(eq(tradingAccounts.id, body.id!), eq(tradingAccounts.ownerEmail, user.email))).limit(1);
   if (!account) return Response.json({ error: "子账户不存在或已被删除" }, { status: 404 });
   if (account.accountId === "bys-main") return Response.json({ error: "系统内置主账户不能删除" }, { status: 403 });
+  const conflict = await deskConflict(user.email, account.accountId);
+  if (conflict) return conflict;
   if (body.confirmation !== `DELETE ACCOUNT ${account.accountId}`) return Response.json({ error: `请输入 DELETE ACCOUNT ${account.accountId} 确认` }, { status: 400 });
   const [positions, strategyRows, liveOrders] = await Promise.all([
     db.select({ id: livePositions.id }).from(livePositions).where(and(eq(livePositions.ownerEmail, user.email), eq(livePositions.accountId, account.accountId))).limit(1),

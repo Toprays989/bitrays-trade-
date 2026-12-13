@@ -2065,6 +2065,7 @@ export async function queryLiveOrder(
   clientOrderId: string,
 ) {
   return signedLiveRequest<{
+    symbol?: string;
     orderId: string;
     clientOrderId: string;
     status: string;

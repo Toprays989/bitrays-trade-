@@ -1,0 +1,415 @@
+import type { AccountExchange } from "./account-exchange";
+
+export type Direction = "LONG" | "SHORT";
+export type Band = {
+  enabled: boolean;
+  low: number;
+  high: number;
+  minShift: number;
+  maxShift: number;
+};
+export type Rule = {
+  symbol: string;
+  price: number;
+  high: number;
+  low: number;
+  step: number;
+  tick: number;
+  minimum: number;
+  notional: number;
+  time: number;
+};
+export type Plan = {
+  mode: "MANUAL" | "GRID";
+  venue: AccountExchange;
+  accountId: string;
+  credentialId: number;
+  name: string;
+  symbol: string;
+  side: Direction;
+  type: "MARKET" | "LIMIT";
+  price: number;
+  quantity: number;
+  at: number;
+  leverage: number;
+  margin: "CROSSED" | "ISOLATED";
+  take: number;
+  stop: number;
+  split: boolean;
+  start: number;
+  end: number;
+  parts: number;
+  trail: boolean;
+  floor: number;
+  cells: number;
+  hits: number;
+  rounds: number;
+  multiple: number;
+  LONG: Band;
+  SHORT: Band;
+  cap: number;
+};
+export type Ticket = {
+  id: string;
+  side: Direction;
+  size: number;
+  close: boolean;
+  limit?: number;
+  key: string;
+  sent: number;
+  exchangeId?: string;
+  cancel?: boolean;
+  filled?: number;
+};
+export type Leg = {
+  side: Direction;
+  price: number;
+  original: number;
+  left: number;
+  taken: number;
+  trailing: boolean;
+};
+export type State = {
+  round: number;
+  counts: Record<string, number>;
+  total: number;
+  last?: number;
+  lastAt?: number;
+  leg?: Leg;
+  ticket?: Ticket;
+  paused: boolean;
+  done?: boolean;
+  error?: string;
+  forceClose?: boolean;
+  previous?: number;
+  observed?: number;
+  history: {
+    id: string;
+    time: number;
+    size: number;
+    price: number;
+    side: Direction;
+    close: boolean;
+    status: string;
+  }[];
+};
+export type Job = { id: string; config: Plan; state: State; revision: number };
+export const initialState = (): State => ({
+  round: 1,
+  counts: {},
+  total: 0,
+  paused: true,
+  history: [],
+});
+export function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+const positive = (x: number) => Number.isFinite(x) && x > 0;
+const whole = (x: number, max: number) =>
+  Number.isInteger(x) && x >= 1 && x <= max;
+export const rounded = (x: number) => Number(x.toFixed(12));
+export const up = (x: number, step: number) =>
+  rounded(Math.ceil(x / step - 1e-9) * step);
+export function minimum(r: Rule, price = r.price, grid = false) {
+  return up(
+    Math.max(
+      r.minimum,
+      (Math.max(grid ? 5 : 0, r.notional) * (grid ? 1.02 : 1)) / price,
+    ),
+    r.step,
+  );
+}
+export function targets(p: Plan) {
+  return p.split
+    ? Array.from({ length: p.parts }, (_, i) =>
+        rounded(p.start + ((p.end - p.start) * i) / (p.parts - 1)),
+      )
+    : [p.take];
+}
+export function validate(p: Plan, r: Rule) {
+  check(
+    p &&
+      ["MANUAL", "GRID"].includes(p.mode) &&
+      ["LONG", "SHORT"].includes(p.side) &&
+      ["MARKET", "LIMIT"].includes(p.type) &&
+      ["ISOLATED", "CROSSED"].includes(p.margin),
+    "委托类型无效",
+  );
+  check(
+    [r.price, r.tick, r.step, r.minimum].every(positive) &&
+      Number.isFinite(r.notional) &&
+      r.notional >= 0 &&
+      r.symbol === p.symbol &&
+      Math.abs(Date.now() - r.time) < 15000,
+    "行情已过期或交易规则不完整",
+  );
+  check(
+    [p.split, p.trail, p.LONG?.enabled, p.SHORT?.enabled].every(
+      (v) => typeof v === "boolean",
+    ),
+    "配置开关异常",
+  );
+  check(
+    whole(p.leverage, 125) &&
+      positive(p.cap) &&
+      Number.isFinite(p.stop) &&
+      p.stop < 0,
+    "请检查杠杆、单笔名义上限或负数止损",
+  );
+  if (p.venue !== "BINANCE_USDM")
+    check(
+      p.leverage === 1 && p.margin === "CROSSED",
+      "此账户不支持在本页调整保证金或杠杆",
+    );
+  if (p.venue === "BINANCE_SPOT")
+    check(p.side === "LONG" && !p.SHORT.enabled, "现货只支持买入后卖出");
+  if (p.split) {
+    check(
+      whole(p.parts, 100) &&
+        p.parts >= 2 &&
+        positive(p.start) &&
+        positive(p.end) &&
+        p.end > p.start,
+      "分批止盈需至少两格，结束比例须大于起始比例",
+    );
+    if (p.trail)
+      check(
+        positive(p.floor) && p.floor < targets(p)[p.parts - 2],
+        "回撤盈利须低于倒数第二格止盈比例",
+      );
+  } else check(positive(p.take) && !p.trail, "请检查止盈比例或末格回撤");
+  if (p.mode === "GRID") {
+    check(
+      p.type === "MARKET" &&
+        !p.at &&
+        typeof p.name === "string" &&
+        p.name.trim() &&
+        p.name.length <= 48,
+      "请填写网格名称",
+    );
+    check(
+      whole(p.cells, 200) &&
+        whole(p.hits, 1000) &&
+        whole(p.rounds, 1000) &&
+        whole(p.multiple, 5),
+      "格子 1–200，每格触发和创建次数 1–1000，倍数 1–5",
+    );
+    check(p.LONG.enabled || p.SHORT.enabled, "至少启用一个方向");
+    for (const b of [p.LONG, p.SHORT])
+      if (b.enabled) {
+        check(
+          positive(b.low) &&
+            positive(b.high) &&
+            b.high - b.low >= (p.cells - 1) * r.tick &&
+            b.high > b.low,
+          "网格价格区间过窄或无效",
+        );
+        check(
+          Number.isFinite(b.minShift) &&
+            Number.isFinite(b.maxShift) &&
+            b.minShift >= 0 &&
+            b.maxShift >= b.minShift &&
+            b.maxShift * (p.rounds - 1) < 100,
+          "请检查平移比例和创建次数",
+        );
+      }
+  } else {
+    check(Number.isSafeInteger(p.at) && p.at >= 0, "定时时间无效");
+    if (p.type === "LIMIT")
+      check(
+        positive(p.price) &&
+          up(p.price, r.tick) === p.price &&
+          Math.abs(p.price / r.price - 1) <= 0.2,
+        "限价须按价格步长输入且偏离市价不超过 20%",
+      );
+  }
+  const price = p.type === "LIMIT" ? p.price : r.price;
+  const qty =
+    p.mode === "GRID"
+      ? rounded(minimum(r, price, true) * p.multiple)
+      : p.quantity;
+  check(
+    positive(qty) && up(qty, r.step) === qty && qty >= minimum(r, price),
+    "数量低于最小下单量或未对齐步长",
+  );
+  check(qty * price <= p.cap + 1e-9, "超过确认的单笔名义上限");
+  if (p.split)
+    check(
+      qty + 1e-10 >=
+        p.parts * (p.venue === "BINANCE_SPOT" ? minimum(r, price) : r.minimum),
+      "分批数量不足，请增加数量或减少止盈格数",
+    );
+  return qty;
+}
+export function levels(p: Plan, round: number, tick: number) {
+  return (["LONG", "SHORT"] as const).flatMap((side) => {
+    const b = p[side];
+    if (!b.enabled) return [];
+    const n = round - 1;
+    const shift =
+      n *
+      (b.minShift +
+        ((b.maxShift - b.minShift) * Math.max(0, n - 1)) /
+          Math.max(1, p.rounds - 2) /
+          2);
+    const scale = 1 + ((side === "LONG" ? -1 : 1) * shift) / 100;
+    return Array.from({ length: p.cells }, (_, i) => ({
+      side,
+      key: side + i,
+      price: rounded(
+        Math.round(
+          ((b.low +
+            (b.high - b.low) * (p.cells === 1 ? 0.5 : i / (p.cells - 1))) *
+            scale) /
+            tick + 1e-9,
+        ) * tick,
+      ),
+    }));
+  });
+}
+export function nextTicket(
+  p: Plan,
+  s: State,
+  r: Rule,
+  now = Date.now(),
+): Ticket | undefined {
+  if (s.ticket || s.done || (s.paused && !s.leg)) return;
+  check(
+    r.symbol === p.symbol &&
+      positive(r.price) &&
+      Math.abs(now - r.time) < 15000,
+    "行情过期",
+  );
+  const prev = s.previous;
+  s.previous = r.price;
+  const fresh = s.observed && now - s.observed < 30000;
+  s.observed = now;
+  const id = () => "nq" + crypto.randomUUID().replaceAll("-", "");
+  if (s.leg) {
+    const l = s.leg;
+    const profit = rounded(
+      (r.price / l.price - 1) * 100 * p.leverage * (l.side === "LONG" ? 1 : -1),
+    );
+    const tp = targets(p);
+    const last = l.taken >= tp.length - 1;
+    const stop =
+      s.forceClose || profit <= p.stop || (l.trailing && profit <= p.floor);
+    if (!stop && profit < tp[l.taken]) return;
+    const part = rounded(
+      Math.floor(l.original / tp.length / r.step + 1e-9) * r.step,
+    );
+    const all = last || part < r.minimum || l.left - part < r.minimum - 1e-10;
+
+    return {
+      id: id(),
+      side: l.side,
+      close: true,
+      size: stop || all ? l.left : part,
+      key: stop ? "STOP" : "TP",
+      sent: now,
+    };
+  }
+  if (p.at && now < p.at) return;
+  if (p.at && now - p.at > 60000) throw new Error("定时任务已过期，未追单");
+  let side = p.side,
+    key = "MANUAL";
+  if (p.mode === "GRID") {
+    if (prev === undefined || !fresh) return;
+    const rows = levels(p, s.round, r.tick);
+    const hit = rows
+      .filter(
+        (x) =>
+          (s.counts[x.key] ?? 0) < p.hits &&
+          (x.side === "LONG"
+            ? prev > x.price && r.price <= x.price
+            : prev < x.price && r.price >= x.price),
+      )
+      .sort(
+        (a, b) => Math.abs(a.price - r.price) - Math.abs(b.price - r.price),
+      )[0];
+    if (!hit) return;
+    side = hit.side;
+    key = hit.key;
+  }
+  return {
+    id: id(),
+    side,
+    key,
+    size: validate(p, r),
+    close: false,
+    sent: now,
+    limit: p.type === "LIMIT" ? p.price : undefined,
+  };
+}
+export function settle(
+  p: Plan,
+  s: State,
+  r: Rule,
+  filled: number,
+  price: number,
+  status: string,
+) {
+  const t = s.ticket;
+  check(
+    t &&
+      Number.isFinite(filled) &&
+      filled >= 0 &&
+      filled <= t.size + 1e-10 &&
+      (!filled || positive(price)),
+    "成交数据异常，请核对",
+  );
+  s.history = [
+    {
+      id: t.id,
+      time: Date.now(),
+      size: filled,
+      price,
+      side: t.side,
+      close: t.close,
+      status,
+    },
+    ...s.history,
+  ].slice(0, 100);
+  if (!filled) {
+    s.paused = true;
+    s.error = "订单终止，未成交";
+    if (p.mode === "MANUAL" && !s.leg) s.done = true;
+  } else if (!t.close) {
+    s.leg = {
+      side: t.side,
+      price,
+      original: filled,
+      left: filled,
+      taken: 0,
+      trailing: false,
+    };
+    s.total++;
+    s.lastAt = Date.now();
+    s.last = price;
+    s.counts[t.key] = (s.counts[t.key] ?? 0) + 1;
+  } else if (s.leg) {
+    s.leg.left = rounded(s.leg.left - filled);
+    if (filled === t.size) {
+      s.leg.taken++;
+      if(p.split && p.trail && s.leg.taken===p.parts-1) s.leg.trailing=true;
+    }
+    if (s.leg.left <= 1e-10) {
+      delete s.leg;
+      delete s.forceClose;
+      delete s.previous;
+      if (p.mode === "MANUAL") s.done = true;
+      else if (
+        levels(p, s.round, r.tick).every(
+          (x) => (s.counts[x.key] ?? 0) >= p.hits,
+        )
+      ) {
+        if (s.round >= p.rounds) s.done = true;
+        else {
+          s.round++;
+          s.counts = {};
+        }
+      }
+    }
+  }
+  delete s.ticket;
+}

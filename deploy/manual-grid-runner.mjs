@@ -44,3 +44,17 @@ async function tick() {
 }
 
 setTimeout(tick, 1000);
+
+// A separate loop keeps legacy grid heartbeats independent from venue latency.
+async function deskTick() {
+  try {
+    const response = await fetch(new URL("/api/internal/desk", endpoint), {
+      method: "POST", headers: {authorization: "Bearer " + token},
+      signal: AbortSignal.timeout(45000), redirect: "error",
+    });
+    await response.body?.cancel();
+    if (!response.ok) console.error("desk tick HTTP", response.status);
+  } catch { console.error("desk tick unavailable"); }
+  finally { setTimeout(deskTick, intervalMs); }
+}
+setTimeout(deskTick, 1000);

@@ -1,3 +1,4 @@
+import { deskConflict } from "../../../../lib/desk-guard";
 import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import {
@@ -555,8 +556,8 @@ export async function PATCH(request: Request) {
       ),
     )
     .limit(1);
-  if (credential?.exchange === "KRAKEN_FUTURES")
-    return Response.json({ error: "Kraken 账户仅开放查询" }, { status: 423 });
+  if (credential && credential.exchange !== "BINANCE_USDM")
+    return Response.json({ error: "此入口仅支持币安合约，请使用手动下单" }, { status: 423 });
   if (!credential)
     return Response.json({ error: "订单账户密钥不存在" }, { status: 409 });
   const credentials = {
@@ -1010,8 +1011,10 @@ async function createLiveOrder(request: Request) {
       ),
     )
     .limit(1);
-  if (credential?.exchange === "KRAKEN_FUTURES")
-    return Response.json({ error: "Kraken 账户仅开放查询" }, { status: 423 });
+  const conflict = credential && await deskConflict(user.email, credential.accountId, symbol);
+  if (conflict) return conflict;
+  if (credential && credential.exchange !== "BINANCE_USDM")
+    return Response.json({ error: "此入口仅支持币安合约，请使用手动下单" }, { status: 423 });
   if (!credential)
     return Response.json({ error: "实盘账户密钥不存在" }, { status: 404 });
   if (

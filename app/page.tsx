@@ -166,6 +166,7 @@ import {
 import { OrdersView } from "./components/orders-view";
 import { PositionsView } from "./components/positions-view";
 import { AccountDirectoryRow } from "./components/account-directory-row";
+import { TradingDesk } from "./components/trading-desk";
 import { KrakenOrderControls } from "./components/kraken-order-controls";
 import {
   CredentialActionDialog,
@@ -258,6 +259,8 @@ const menuGroups = [
       ["overview", "⌁", "运营总览"],
       ["market", "⌇", "行情中心"],
       ["manual", "↗", "人工下单"],
+      ["handOrder", "↗", "手动下单"],
+      ["gridOrder", "▦", "网格自动下单"],
       ["paperTrading", "▣", "虚拟盘测试"],
       ["semiAuto", "◉", "半自动下单"],
       ["position", "◫", "仓位管理"],
@@ -295,6 +298,8 @@ const pagePermissions: Record<string, string> = {
   overview: "trade:dashboard:view",
   market: "trade:dashboard:view",
   manual: "trade:manual:create",
+  handOrder: "trade:manual:create",
+  gridOrder: "trade:automation:run",
   paperTrading: "trade:dashboard:view",
   semiAuto: "trade:manual:create",
   pool: "trade:symbol_pool:view",
@@ -1156,9 +1161,9 @@ function WorkspacePage({
       void loadStrategyLifecycle(true);
       void loadSymbolPool(true);
     }
-    if (["pool", "market", "manual"].includes(active) && accessProfile)
+    if (["pool", "market", "handOrder", "gridOrder", "manual"].includes(active) && accessProfile)
       void loadSymbolPool(true);
-    if (["accounts", "manual", "semiAuto", "auto"].includes(active) && accessProfile) {
+    if (["accounts", "handOrder", "gridOrder", "manual", "semiAuto", "auto"].includes(active) && accessProfile) {
       void loadTradingAccounts(true);
       void loadExchangeCredentials(true);
     }
@@ -1179,8 +1184,8 @@ function WorkspacePage({
       void loadStrategyLifecycle();
       void loadSymbolPool(true);
     }
-    if (["pool", "market", "manual"].includes(active)) void loadSymbolPool();
-    if (["accounts", "manual", "semiAuto", "auto"].includes(active)) {
+    if (["pool", "market", "handOrder", "gridOrder", "manual"].includes(active)) void loadSymbolPool();
+    if (["accounts", "handOrder", "gridOrder", "manual", "semiAuto", "auto"].includes(active)) {
       void loadTradingAccounts();
       void loadExchangeCredentials(true);
     }
@@ -1196,7 +1201,7 @@ function WorkspacePage({
   }, [active, accessProfile]);
 
   useEffect(() => {
-    if (!["pool", "market", "manual"].includes(active) || !accessProfile) return;
+    if (!["pool", "market", "handOrder", "gridOrder", "manual"].includes(active) || !accessProfile) return;
     const timer = window.setInterval(() => void loadSymbolPool(true), 30_000);
     return () => window.clearInterval(timer);
   }, [active, accessProfile]);
@@ -1375,7 +1380,7 @@ function WorkspacePage({
   useEffect(() => {
     if (
       marketRefreshVersion === 0 ||
-      !["pool", "market", "manual", "semiAuto", "auto"].includes(active) ||
+      !["pool", "market", "handOrder", "gridOrder", "manual", "semiAuto", "auto"].includes(active) ||
       !accessProfile
     )
       return;
@@ -4186,6 +4191,12 @@ function WorkspacePage({
       />
     );
 
+  if (active === "handOrder" || active === "gridOrder")
+    return executionEnvironment === "LIVE" ? <TradingDesk key={active} grid={active === "gridOrder"}
+      accounts={tradingAccounts} credentials={exchangeCredentials} symbols={pool.map(item=>item.symbol)}
+      serverEnabled={serverLiveTradingAllowed} refresh={workspaceRefreshVersion} /> :
+      <section className="panel control-panel">当前为虚拟盘。手动下单与网格自动下单仅在实盘环境开放。</section>;
+
   const localKraken = typeof window !== "undefined" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   if (active === "manual")
@@ -4907,7 +4918,7 @@ function WorkspacePage({
                 </div>
               ))}
               <p>
-                {selectedExchangeCredential?.exchange === "KRAKEN_FUTURES" ? "Kraken 当前为只读账户，不能提交订单。" : selectedTradingAccount?.executionMode === "LIVE"
+                {selectedExchangeCredential?.exchange === "KRAKEN_FUTURES" ? "Kraken 请使用手动下单或网格自动下单。" : selectedTradingAccount?.executionMode === "LIVE"
                   ? "当前为实盘：提交后核对订单摘要，点击确认即可立即发送至 Binance。"
                   : "该账户尚未启用实盘，系统会阻止提交订单。"}
               </p>
@@ -12256,6 +12267,8 @@ export default function Home() {
         overview: "查看账户盈亏、保证金、API 权重、风险状态与运行策略总览。",
         market:
           "通过独立行情卡片查询和切换多个已启用合约的最近48小时价格、持仓价值与成交额。",
+        handOrder: "按交易账户选择交易所，核对数量与止盈止损后立即或定时下单。",
+        gridOrder: "配置多空区间，保存后单独启动。暂停后仍管理已有仓位。",
         manual:
           "使用合约池和已启用实盘的交易子账户提交 Binance 正式订单，提交前会经过完整风险检查。",
         pool: "维护允许参与实盘下单和自动策略扫描的合约池。",

@@ -140,7 +140,7 @@ export function AccountDirectoryRow({
         )}
       </td>
       <td>
-        {kraken ? <span className="source-tag protect">只读</span> : isMainAccount ? (
+        {isMainAccount ? (
           <span className="source-tag protect">不下单</span>
         ) : (
           <div className="account-live-control">
@@ -187,7 +187,7 @@ export function AccountDirectoryRow({
           >
             {credentialBusy ? "校验中…" : "校验密钥"}
           </button>
-          {credential && !kraken && !isMainAccount && (
+          {credential && !isMainAccount && (
             <button
               className="text-action"
               disabled={

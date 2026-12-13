@@ -76,3 +76,28 @@ export async function hostedKrakenRead(request) {
   }
   return new Response(null, { status: 502 });
 }
+
+// Separate from KRAKEN_READ. Only the authenticated order worker gets this binding.
+export async function krakenDeskTransport(request) {
+  const url = new URL(request.url);
+  const path = url.pathname.slice("/derivatives/api/v3/".length);
+  const publicData = ["tickers", "instruments"].includes(path);
+  const method = publicData || path === "fills" ? "GET" : "POST";
+  if (url.href !== "https://futures.kraken.com/derivatives/api/v3/" + path ||
+      request.method !== method || (!publicData && !["fills", "sendorder", "cancelorder", "orders/status"].includes(path)))
+    return new Response(null, { status: 403 });
+  const headers = new Headers();
+  if (!publicData) {
+    for (const key of ["APIKey", "Authent"]) {
+      const value = request.headers.get(key);
+      if (!value) return new Response(null, {status:401});
+      headers.set(key,value);
+    }
+  }
+  const body = method === "POST" ? await request.text() : undefined;
+  if (body) headers.set("content-type", "application/x-www-form-urlencoded");
+  try {
+    const res = await fetch(url, {method, headers, body, redirect:"error", signal:AbortSignal.timeout(9000)});
+    return new Response(await res.arrayBuffer(), {status:res.status, headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
+  } catch { return new Response(null, {status:502}); }
+}

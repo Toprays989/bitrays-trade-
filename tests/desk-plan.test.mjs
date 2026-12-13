@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { initialState, levels, minimum, nextTicket, settle, validate, targets } from "../lib/desk-plan.ts";
+import { krakenDeskTransport } from "../deploy/kraken-local-read.mjs";
+const rule = (price=100)=>({price,symbol:"TESTUSDT",minimum:.01,tick:.1,step:.01,notional:5,time:Date.now()});
+const plan = ()=>({mode:"GRID",name:"验收",venue:"BINANCE_USDM",symbol:"TESTUSDT",quantity:.1,side:"LONG",type:"MARKET",price:100,at:0,
+ leverage:2,margin:"CROSSED",cap:20,take:8,stop:-20,split:false,start:5,end:15,parts:3,trail:false,floor:6,
+ cells:3,hits:1,rounds:2,multiple:1,LONG:{enabled:true,low:90,high:100,minShift:1,maxShift:2},
+ SHORT:{enabled:true,low:100,high:110,minShift:1,maxShift:2}});
+const running=()=>({...initialState(),paused:false});
+test("quote changes, min value, buffer, cap and precision are checked at trigger",()=>{
+ assert.equal(minimum(rule()),.05);
+ assert.equal(minimum(rule(),100,true),.06);
+ assert.equal(validate(plan(),rule(50)),.11);
+ for(const patch of [{cap:1},{multiple:6},{hits:0},{rounds:-1},{leverage:1.1},{stop:20},{parts:1,split:true},{split:true,trail:true,floor:10},{type:"LIMIT",mode:"MANUAL",price:99.93},{mode:"MANUAL",quantity:.056}])
+   assert.throws(()=>validate({...plan(),...patch},rule()));
+ assert.throws(()=>validate(plan(),{...rule(),time:Date.now()-16000}));
+ assert.throws(()=>validate({...plan(),venue:"BINANCE_SPOT",leverage:1},rule()));
+});
+test("grid crossing uses one nearest cell, accounts for per-cell caps and skips stale samples",()=>{
+ const s=running(),p=plan();
+ assert.equal(nextTicket(p,s,rule(101)),undefined);
+ const ticket=nextTicket(p,s,rule(94));assert.equal(ticket.key,"LONG1");
+ s.ticket=ticket;assert.equal(nextTicket(p,s,rule(94)),undefined);
+ settle(p,s,rule(),ticket.size,94,"FILLED");
+ assert.equal(s.counts.LONG1,1);
+ assert.equal(nextTicket(p,s,rule(95)),undefined);
+ s.ticket=nextTicket(p,s,rule(98));assert.equal(s.ticket.close,true);
+ settle(p,s,rule(),ticket.size,98,"FILLED");
+ assert.equal(nextTicket(p,s,rule(96)),undefined);
+ assert.equal(nextTicket(p,s,rule(94)),undefined);
+ assert.equal(nextTicket(p,s,rule(105)).side,"SHORT");
+ s.observed=Date.now()-90000;assert.equal(nextTicket(p,s,rule(91)),undefined);
+});
+test("rounds advance only after exits, shifts are directional and the last round ends",()=>{
+ const p=plan();p.cells=1;p.SHORT.enabled=false;const s=running();
+ assert.equal(levels(p,2,.1)[0].price,94.1);
+ for(let i=0;i<2;i++){
+  nextTicket(p,s,rule(100));s.ticket=nextTicket(p,s,rule(93));
+  settle(p,s,rule(),s.ticket.size,93,"FILLED");
+  s.ticket=nextTicket(p,s,rule(82));assert.equal(s.ticket.key,"STOP");
+  settle(p,s,rule(),s.ticket.size,82,"FILLED");
+ }
+ assert.equal(s.done,true);assert.equal(s.total,2);
+});
+test("scheduled manual limit orders expire and do not replay after being claimed",()=>{
+ const s=running(),p={...plan(),mode:"MANUAL",at:Date.now()+5000,type:"LIMIT",price:99.9};
+ assert.equal(nextTicket(p,s,rule()),undefined);
+ assert.throws(()=>nextTicket({...p,at:Date.now()-61000},s,rule()));
+ p.at=Date.now()-1;s.ticket=nextTicket(p,s,rule());
+ assert.equal(s.ticket.limit,99.9);assert.equal(nextTicket(p,s,rule()),undefined);
+ settle(p,s,rule(),.04,99.9,"CANCELED");assert.equal(s.leg.left,.04);
+ s.paused=true;assert.equal(nextTicket(p,s,rule(80)).size,.04);
+});
+test("split profits leave the rounding remainder for final exit, including retracement",()=>{
+ const s=running(),p={...plan(),mode:"MANUAL",split:true,trail:true};
+ assert.deepEqual(targets(p),[5,10,15]);
+ s.ticket=nextTicket(p,s,rule());settle(p,s,rule(),.1,100,"FILLED");
+ for(const px of [102.5,105]){
+  s.ticket=nextTicket(p,s,rule(px));assert.equal(s.ticket.size,.03);settle(p,s,rule(),.03,px,"FILLED");
+ }
+ assert.equal(nextTicket(p,s,rule(103)).size,.04);
+});
+test("one active owner/account/symbol, immutable pending ID and independent accounts",()=>{
+ const db=new DatabaseSync(":memory:");db.exec(readFileSync("drizzle/0091_desk_plans.sql","utf8"));
+ const insert=db.prepare("INSERT INTO desk_plans VALUES(?, 'owner', ?, 'BTCUSDT', 'iv', '{}','{}',1,1,0,0,0)");
+ insert.run("one","a");assert.throws(()=>insert.run("two","a"));insert.run("three","b");
+ const claim=db.prepare("UPDATE desk_plans SET revision=revision+1 WHERE id='one' AND revision=1");
+ assert.equal(claim.run().changes,1);assert.equal(claim.run().changes,0);db.close();
+});
+test("Kraken desk transport restricts signed paths and rejects credential forwarding",async t=>{
+ const mock=t.mock.method(globalThis,"fetch",async(url,options)=>{
+  assert.equal(options.redirect,"error");assert.equal(options.headers.has("Cookie"),false);
+  return Response.json({result:"success"});
+ });
+ const base="https://futures.kraken.com/derivatives/api/v3/";
+ const init={method:"POST",body:"test",headers:{APIKey:"fixture",Authent:"fixture",Cookie:"omit"}};
+ for(const path of ["sendorder","cancelorder","orders/status"])
+  assert.equal((await krakenDeskTransport(new Request(base+path,init))).status,200);
+ for(const url of [base+"withdrawal",base+"sendorder?test","https://example.org/derivatives/api/v3/sendorder"])
+  assert.equal((await krakenDeskTransport(new Request(url,init))).status,403);
+ assert.equal(mock.mock.callCount(),3);
+});

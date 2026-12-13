@@ -43,7 +43,7 @@ export function getTradeReadiness(account: AccountReadinessInput, credential: Cr
   ];
   const liveBlockers = [
     ...commonBlockers,
-    ...(credential?.exchange === "KRAKEN_FUTURES" ? ["Kraken 仅完成查询授权"] : []),
+    ...(credential?.exchange === "KRAKEN_FUTURES" ? ["Kraken 请在手动下单或网格自动下单中交易"] : []),
     ...(!credential ? ["未配置 API Key"] : []),
     ...(credentialState === "UNVERIFIED" ? ["API Key 尚未校验"] : []),
     ...(credentialState === "FAILED" ? [credential?.lastError || "API Key 校验失败"] : []),

@@ -1300,7 +1300,7 @@ export async function PATCH(request: Request) {
         { status: 409 },
       );
     const [account] = await db.select().from(tradingAccounts).where(and(eq(tradingAccounts.ownerEmail, user.email), eq(tradingAccounts.accountId, current.accountId))).limit(1);
-    if (account?.exchange === "KRAKEN_FUTURES") return Response.json({ error: "Kraken 当前仅有查询权限，不能启动实盘策略" }, { status: 423 });
+    if (account?.exchange === "KRAKEN_FUTURES") return Response.json({ error: "该策略仅适用于币安合约，Kraken 请使用网格自动下单" }, { status: 423 });
     if (!account?.isActive) return Response.json({ error: "策略运行账户不存在或已停用" }, { status: 409 });
     if (["LIQ_CHASE", "SENTINEL"].includes(current.strategyType)) {
       const liquidationConfig = resolveLiquidationTrendConfig(

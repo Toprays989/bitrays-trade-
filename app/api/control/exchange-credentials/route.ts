@@ -1,3 +1,4 @@
+import { deskConflict } from "../../../../lib/desk-guard";
 import { getSession } from "../../../../lib/app-auth";
 import { hostedKeys, krakenBalance } from "../../../../lib/kraken-account";
 import { accountKeyContext, isExchange } from "../../../../lib/account-exchange";
@@ -108,6 +109,8 @@ export async function POST(request: Request) {
   if (existing && (existing.exchange === "KRAKEN_FUTURES" || exchange === "KRAKEN_FUTURES") &&
       (existing.exchange !== exchange || body.useHosted))
     return Response.json({ error: "账户已绑定密钥，不能跨交易所替换或重复导入" }, { status: 409 });
+  const conflict = await deskConflict(user.email, account.accountId);
+  if (conflict) return conflict;
   const values = { ownerEmail: user.email, accountId: account.accountId, exchange, label: body.label!.trim(), apiKeyCiphertext: encryptedApiKey.ciphertext, apiKeyIv: encryptedApiKey.iv, secretKeyCiphertext: encryptedSecret.ciphertext, secretKeyIv: encryptedSecret.iv, apiKeyMask: maskKey(apiKey), allowedSymbolsJson: "[]", maxOrderNotionalUsdt: existing?.maxOrderNotionalUsdt ?? 20, maxDailyNotionalUsdt: existing?.maxDailyNotionalUsdt ?? 100, maxLeverage: existing?.maxLeverage ?? 5, liveTradingEnabled: false, connectionStatus: "UNVERIFIED" as const, lastVerifiedAt: null, lastError: null, flexUsd: null, flexUsdt: null, cashUsdt: null, totalWalletBalance: null, totalUnrealizedProfit: null, totalMarginBalance: null, totalPositionInitialMargin: null, totalOpenOrderInitialMargin: null, availableBalance: null, balanceSyncedAt: null, positionMode: null, updatedAt: now };
   const [saved] = existing
     ? await db.update(exchangeCredentials).set(values).where(eq(exchangeCredentials.id, existing.id)).returning()
@@ -124,9 +127,11 @@ export async function PATCH(request: Request) {
   const db = getDb();
   const [row] = await db.select().from(exchangeCredentials).where(and(eq(exchangeCredentials.id, body.id!), eq(exchangeCredentials.ownerEmail, user.email))).limit(1);
   if (!row) return Response.json({ error: "实盘账户密钥不存在" }, { status: 404 });
-  if (row.exchange === "KRAKEN_FUTURES" && body.action !== "DISABLE_LIVE") {
+  const conflict = body.action !== "DISABLE_LIVE" && body.action !== "ENABLE_LIVE" && await deskConflict(user.email, row.accountId);
+  if (conflict) return conflict;
+  if (row.exchange === "KRAKEN_FUTURES" && body.action !== "DISABLE_LIVE" && body.action !== "ENABLE_LIVE") {
     if (body.action !== "VERIFY")
-      return Response.json({ error: "Kraken 校验只确认读取权限，暂不能启用实盘或切换持仓模式" }, { status: 409 });
+      return Response.json({ error: "Kraken 合约不支持在此切换持仓模式" }, { status: 409 });
     const match = and(eq(exchangeCredentials.id, row.id), eq(exchangeCredentials.apiKeyIv, row.apiKeyIv));
     const now = new Date();
     let balances;
@@ -249,11 +254,20 @@ export async function PATCH(request: Request) {
       return Response.json({ error: message }, { status: error instanceof BinanceLiveError ? error.status : 500 });
     }
   }
+  if (body.action !== "ENABLE_LIVE") return Response.json({ error: "未知账户操作" }, { status: 400 });
   if (!isSecureCredentialRequest(request)) return Response.json({ error: "实盘开关只能通过可信 HTTPS 启用" }, { status: 426 });
   if (!await liveTradingAllowedByServer()) return Response.json({ error: "服务器总实盘开关尚未启用，请先在账户管理页开启", code: "SERVER_LIVE_TRADING_DISABLED" }, { status: 423 });
   if (body.confirmation !== `ENABLE LIVE ${row.accountId}`) return Response.json({ error: `请输入 ENABLE LIVE ${row.accountId} 确认` }, { status: 400 });
-  if (row.connectionStatus !== "VERIFIED" || row.lastError || !row.lastVerifiedAt) return Response.json({ error: "请先校验密钥，确认 Binance 合约下单权限正常" }, { status: 409 });
-  await db.update(exchangeCredentials).set({ liveTradingEnabled: true, updatedAt: new Date() }).where(eq(exchangeCredentials.id, row.id));
+  if (row.connectionStatus !== "VERIFIED" || row.lastError || !row.lastVerifiedAt) return Response.json({ error: "请先校验交易所密钥" }, { status: 409 });
+  const [activeAccount] = await db.select().from(tradingAccounts).where(and(
+    eq(tradingAccounts.ownerEmail,user.email),eq(tradingAccounts.accountId,row.accountId)
+  )).limit(1);
+  if(!activeAccount?.isActive || activeAccount.accountType!=="STRATEGY" || activeAccount.executionMode!=="LIVE")
+    return Response.json({error:"仅允许启用有效的实盘子账户"},{status:409});
+  const activated=await db.update(exchangeCredentials).set({ liveTradingEnabled: true, updatedAt: new Date() })
+    .where(and(eq(exchangeCredentials.id, row.id),eq(exchangeCredentials.apiKeyIv,row.apiKeyIv),
+      eq(exchangeCredentials.connectionStatus,"VERIFIED"))).returning({id:exchangeCredentials.id});
+  if(!activated.length) return Response.json({error:"密钥状态发生变化，请重新校验"},{status:409});
   await writeAudit(user, "ENABLE_LIVE_TRADING", "exchange_credential", row.accountId, { availabilityOnly: true });
   return Response.json({ ok: true, liveTradingEnabled: true });
 }
@@ -265,6 +279,8 @@ export async function DELETE(request: Request) {
   const db = getDb();
   const [row] = await db.select().from(exchangeCredentials).where(and(eq(exchangeCredentials.id, body.id ?? -1), eq(exchangeCredentials.ownerEmail, user.email))).limit(1);
   if (!row) return Response.json({ error: "实盘账户密钥不存在" }, { status: 404 });
+  const conflict = await deskConflict(user.email, row.accountId);
+  if (conflict) return conflict;
   if (body.confirmation !== `DELETE ${row.accountId}`) return Response.json({ error: `请输入 DELETE ${row.accountId} 确认` }, { status: 400 });
   const [activePosition, unresolvedOrder, runningStrategy] = await Promise.all([
     db

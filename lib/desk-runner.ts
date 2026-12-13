@@ -1,0 +1,234 @@
+import { env } from "cloudflare:workers";
+import { and, eq } from "drizzle-orm";
+import { getDb } from "../db";
+import { exchangeCredentials, tradingAccounts, userAccess } from "../db/schema";
+import { resolveStoredAccess } from "./control-access-policy";
+import { liveTradingAllowedByServer } from "./live-trading-control";
+import { check, nextTicket, settle, type Plan, type State } from "./desk-plan";
+import { deskRule } from "./desk-market";
+import { prepareExecution, lookup, cancelTicket } from "./desk-broker";
+
+export type Row = {
+  id: string;
+  owner: string;
+  credential_iv: string;
+  config: string;
+  state: string;
+  revision: number;
+  active: number;
+};
+export function unpack(row: Row) {
+  return {
+    id: row.id,
+    revision: row.revision,
+    config: JSON.parse(row.config) as Plan,
+    state: JSON.parse(row.state) as State,
+  };
+}
+export async function authorize(
+  owner: string,
+  p: Plan,
+  iv?: string,
+  live = true,
+  exit = false,
+) {
+  const db = getDb();
+  const [row] = await db
+    .select({ c: exchangeCredentials, a: tradingAccounts, u: userAccess })
+    .from(exchangeCredentials)
+    .innerJoin(
+      tradingAccounts,
+      and(
+        eq(tradingAccounts.ownerEmail, exchangeCredentials.ownerEmail),
+        eq(tradingAccounts.accountId, exchangeCredentials.accountId),
+      ),
+    )
+    .innerJoin(userAccess, eq(userAccess.email, exchangeCredentials.ownerEmail))
+    .where(
+      and(
+        eq(exchangeCredentials.id, p.credentialId),
+        eq(exchangeCredentials.ownerEmail, owner),
+        eq(exchangeCredentials.accountId, p.accountId),
+        eq(exchangeCredentials.exchange, p.venue),
+      ),
+    )
+    .limit(1);
+  check(
+    row &&
+      row.a.accountType === "STRATEGY" && row.c.environment==="LIVE" &&
+      row.a.executionMode === "LIVE" &&
+      (!iv || row.c.apiKeyIv === iv),
+    "仅限绑定一致的实盘子账户",
+  );
+  if (!live) return row.c;
+  const rights = resolveStoredAccess(row.u).permissions;
+  check(
+    row.u.isActive &&
+      !row.u.mustChangePassword &&
+      rights.includes("trade:live_order:create") &&
+      rights.includes("trade:position:close") &&
+      rights.includes("trade:manual:create") &&
+      (p.mode !== "GRID" || rights.includes("trade:automation:run")),
+    "当前账户权限不足",
+  );
+  check(
+    row.a.isActive &&
+      row.c.liveTradingEnabled &&
+      row.c.connectionStatus === "VERIFIED" &&
+      row.c.lastVerifiedAt && (row.c.exchange!=="BINANCE_USDM" || row.c.positionMode) &&
+      !row.c.lastError &&
+      (await liveTradingAllowedByServer()),
+    "账户未启用、未校验或服务器实盘已关闭",
+  );
+  if (!exit) {
+    check(
+      !row.a.riskLocked &&
+        p.leverage <= Math.min(row.a.maxLeverage, row.c.maxLeverage),
+      "账户风控锁定或杠杆超过限制",
+    );
+    check(p.cap <= row.c.maxOrderNotionalUsdt, "超过账户单笔限额");
+  }
+  return row.c;
+}
+export async function heartbeat() {
+  const r = await env.DB.prepare(
+    "SELECT seen FROM desk_heartbeat WHERE id=1",
+  ).first<{ seen: number }>();
+  return !!r && Date.now() - r.seen < 20000;
+}
+
+export async function save(row: Row, s: State, delay = 0) {
+  const now = Date.now();
+  const active = Number(!s.done && (!s.paused || !!s.ticket || !!s.leg));
+  const res = await env.DB.prepare(
+    "UPDATE desk_plans SET state=?,active=?,revision=revision+1,due=?,updated=? WHERE id=? AND owner=? AND revision=? AND deleted=0",
+  )
+    .bind(
+      JSON.stringify(s),
+      active,
+      now + delay,
+      now,
+      row.id,
+      row.owner,
+      row.revision,
+    )
+    .run();
+  if (res.meta.changes !== 1) return false;
+  row.revision++;
+  row.state = JSON.stringify(s);
+  row.active = active;
+  return true;
+}
+
+export function safeMessage(e: unknown) {
+  const message = e instanceof Error ? e.message : "";
+  return /^[\u4e00-\u9fa5A-Za-z0-9 ，、。%–，；或：/]+$/.test(message) &&
+    /[\u4e00-\u9fa5]/.test(message) &&
+    message.length < 90
+    ? message
+    : "交易所连接或回报异常，请核对订单";
+}
+async function run(row: Row) {
+  const { config: p, state: s } = unpack(row);
+  const db = env.DB;
+  const lock = await db
+    .prepare(
+      "UPDATE desk_plans SET revision=revision+1,due=? WHERE id=? AND revision=? AND active=1 AND due<=?",
+    )
+    .bind(Date.now() + 60000, row.id, row.revision, Date.now())
+    .run();
+  if (!lock.meta.changes) return;
+  row.revision++;
+  try {
+    const c = await authorize(row.owner, p, row.credential_iv, false);
+    delete s.error;
+    if (s.ticket) {
+      const t = s.ticket;
+      const result = await lookup(c, p, t);
+      if (result.id) t.exchangeId = result.id;
+      t.filled = result.filled;
+      if (
+        [
+          "FILLED",
+          "CANCELLED",
+          "CANCELED",
+          "EXPIRED",
+          "EXPIRED_IN_MATCH",
+          "REJECTED",
+        ].includes(result.status)
+      ) {
+        const rule = await deskRule(p.venue, p.symbol);
+        settle(p, s, rule, result.filled, result.price, result.status);
+      } else if (
+        ["NEW", "OPEN", "PARTIAL", "PARTIALLY_FILLED"].includes(result.status)
+      ) {
+        if (t.cancel || result.filled > 0 || Date.now() - t.sent > 180000) {
+          t.cancel = true;
+          if (!(await save(row, s, 30000))) return;
+          await cancelTicket(c, p, t);
+        }
+      } else s.error = "订单状态未知，只查询不重发";
+    } else {
+      const rule = await deskRule(p.venue, p.symbol);
+      const ticket = nextTicket(p, s, rule);
+      if (ticket) {
+        await authorize(row.owner, p, row.credential_iv, true, ticket.close);
+        const send = await prepareExecution(c, p, s, ticket, rule);
+        await authorize(row.owner, p, row.credential_iv, true, ticket.close);
+        check(Date.now() - rule.time < 15000, "行情已过期，请重新确认");
+        s.ticket = ticket;
+        // Commit the client ID before any order write. A lost response is queried, never replayed.
+        if (!(await save(row, s, 60000))) return;
+        if (!ticket.close) {
+          const now = Date.now();
+          const reservation = await db
+            .prepare(
+              `INSERT INTO desk_reservations(client_id,owner,account,created,notional)
+            SELECT ?,?,?,?,? WHERE ? + COALESCE((SELECT SUM(notional) FROM desk_reservations
+            WHERE owner=? AND account=? AND created>=?),0)<=?`,
+            )
+            .bind(
+              ticket.id,
+              row.owner,
+              p.accountId,
+              now,
+              p.cap,
+              p.cap,
+              row.owner,
+              p.accountId,
+              now - 86400000,
+              c.maxDailyNotionalUsdt,
+            )
+            .run();
+          if (!reservation.meta.changes) {
+            delete s.ticket;
+            throw new Error("超过账户滚动日限额");
+          }
+        }
+        ticket.exchangeId = await send();
+        if (!ticket.exchangeId) s.error = "订单待核对，禁止重发";
+      }
+    }
+  } catch (e) {
+    s.error = s.ticket
+      ? "待核对，禁止重发 · " + safeMessage(e)
+      : safeMessage(e);
+    if (!s.ticket && !s.leg) s.paused = true;
+  }
+  await save(row, s, s.error ? 5000 : 1500);
+}
+export async function runDesk() {
+  const now = Date.now();
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO desk_heartbeat(id,seen) VALUES(1,?)",
+  )
+    .bind(now)
+    .run();
+  const rows = await env.DB.prepare(
+    "SELECT * FROM desk_plans WHERE active=1 AND due<=? ORDER BY due LIMIT 4",
+  )
+    .bind(now)
+    .all<Row>();
+  await Promise.all(rows.results.map(run));
+  return rows.results.length;
+}

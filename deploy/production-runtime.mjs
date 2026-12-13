@@ -50,15 +50,16 @@ if (process.env.NQ_LOCAL_KRAKEN_FILE) {
   };
 }
 
-// Only the read route may decrypt the hosted wallet. Never populate order bindings.
+// Hosted reads and authenticated order execution use separate transports.
 if (!process.env.NQ_LOCAL_KRAKEN_FILE) {
   const { existsSync, readFileSync } = await import("node:fs");
   const path = "/run/kraken/flex.enc";
   if (existsSync(path)) {
-    const { hostedKrakenRead } = await import("./kraken-local-read.mjs");
+    const { hostedKrakenRead, krakenDeskTransport } = await import("./kraken-local-read.mjs");
     workerOptions.serviceBindings = {
       ...workerOptions.serviceBindings,
       KRAKEN_READ: hostedKrakenRead,
+      KRAKEN_DESK: krakenDeskTransport,
     };
     workerOptions.bindings = {
       ...workerOptions.bindings,
