@@ -105,13 +105,26 @@ export async function heartbeat() {
   return !!r && Date.now() - r.seen < 20000;
 }
 
-export async function save(row: Row, s: State, delay = 0) {
+export async function peerPlan(owner: string, p: Plan, id: string) {
+  const peer = await env.DB.prepare(
+    "SELECT * FROM desk_plans WHERE owner=? AND account=? AND symbol=? AND active=1 AND id<>? LIMIT 1",
+  )
+    .bind(owner, p.accountId, p.symbol, id)
+    .first<Row>();
+  return peer ? unpack(peer) : undefined;
+}
+export async function save(
+  row: Row,
+  s: State,
+  delay = 0,
+  expectedPeer?: string | null,
+) {
   const now = Date.now();
   const active = Number(
     !!s.native || (!s.done && (!s.paused || !!s.ticket || !!s.leg)),
   );
   const res = await env.DB.prepare(
-    "UPDATE OR IGNORE desk_plans SET state=?,active=?,revision=revision+1,due=?,updated=? WHERE id=? AND owner=? AND revision=? AND deleted=0",
+    "UPDATE OR IGNORE desk_plans SET state=?,active=?,revision=revision+1,due=?,updated=? WHERE id=? AND owner=? AND revision=? AND deleted=0 AND (?=0 OR (SELECT other.id || ':' || coalesce(json_extract(other.state,'$.leg'),'') FROM desk_plans other WHERE other.owner=desk_plans.owner AND other.account=desk_plans.account AND other.symbol=desk_plans.symbol AND other.active=1 AND other.id<>desk_plans.id LIMIT 1) IS ?)",
   )
     .bind(
       JSON.stringify(s),
@@ -121,6 +134,8 @@ export async function save(row: Row, s: State, delay = 0) {
       row.id,
       row.owner,
       row.revision,
+      Number(expectedPeer !== undefined),
+      expectedPeer ?? null,
     )
     .run();
   if (res.meta.changes !== 1) return false;
@@ -188,12 +203,58 @@ async function run(row: Row) {
       const ticket = nextTicket(p, s, rule);
       if (ticket) {
         await authorize(row.owner, p, row.credential_iv, true, ticket.close);
-        const send = await prepareExecution(c, p, s, ticket, rule);
+        const peer =
+          p.venue === "KRAKEN_FUTURES"
+            ? await peerPlan(row.owner, p, row.id)
+            : undefined;
+        if (peer?.state.ticket) {
+          s.error = ticket.close
+            ? "同合约委托核对中，暂缓平仓"
+            : "同合约委托核对中，本次未开仓";
+          if (p.mode === "MANUAL" && !s.leg) s.paused = true;
+          await save(row, s, 2000);
+          return;
+        }
+        if (
+          peer &&
+          !ticket.close &&
+          (peer.state.leg?.side ??
+            (peer.config.mode === "MANUAL"
+              ? peer.config.side
+              : ticket.side)) !== ticket.side
+        ) {
+          s.error = "同合约已有反向计划，本次信号未执行";
+          if (p.mode === "MANUAL" && !s.leg) s.paused = true;
+          await save(row, s, 2000);
+          return;
+        }
+        const expectedPeer =
+          p.venue === "KRAKEN_FUTURES"
+            ? peer
+              ? peer.id +
+                ":" +
+                (peer.state.leg ? JSON.stringify(peer.state.leg) : "")
+              : null
+            : undefined;
+        const send = await prepareExecution(
+          c,
+          p,
+          s,
+          ticket,
+          rule,
+          peer?.state.leg,
+        );
         await authorize(row.owner, p, row.credential_iv, true, ticket.close);
         check(Date.now() - rule.time < 15000, "行情已过期，请重新确认");
         s.ticket = ticket;
         // Commit the client ID before any order write. A lost response is queried, never replayed.
-        if (!(await save(row, s, 60000))) return;
+        if (!(await save(row, s, 60000, expectedPeer))) {
+          delete s.ticket;
+          s.error = "同合约持仓变化，本次未发单";
+          if (p.mode === "MANUAL" && !s.leg) s.paused = true;
+          await save(row, s, 2000);
+          return;
+        }
         if (!ticket.close) {
           const now = Date.now();
           const reservation = await db

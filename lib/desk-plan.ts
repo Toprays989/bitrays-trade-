@@ -88,6 +88,7 @@ export type State = {
   paused: boolean;
   done?: boolean;
   error?: string;
+  realizedGross?: number;
   forceClose?: boolean;
   addition?: { size: number; expires: number };
   previous?: number;
@@ -102,7 +103,13 @@ export type State = {
     status: string;
   }[];
 };
-export type Job = { active?: boolean; id: string; config: Plan; state: State; revision: number };
+export type Job = {
+  active?: boolean;
+  id: string;
+  config: Plan;
+  state: State;
+  revision: number;
+};
 export const initialState = (): State => ({
   round: 1,
   counts: {},
@@ -447,6 +454,11 @@ export function settle(
     s.last = price;
     s.counts[t.key] = (s.counts[t.key] ?? 0) + 1;
   } else if (s.leg) {
+    if (p.venue === "KRAKEN_FUTURES")
+      s.realizedGross = rounded(
+        (s.realizedGross ?? 0) +
+          (price - s.leg.price) * filled * (s.leg.side === "LONG" ? 1 : -1),
+      );
     s.leg.left = rounded(s.leg.left - filled);
     if (filled === t.size) {
       s.leg.taken++;
@@ -555,4 +567,36 @@ export function nativeFields(symbol: string, side: Direction, o: GuardOrder) {
     stopPrice: String(o.trigger),
     size: String(o.size),
   });
+}
+
+export function shareable(p: Plan, peer: Job) {
+  const other = peer.config;
+  if (
+    p.venue !== "KRAKEN_FUTURES" ||
+    other.venue !== p.venue ||
+    p.credentialId !== other.credentialId ||
+    p.accountId !== other.accountId ||
+    p.symbol !== other.symbol ||
+    p.mode === other.mode ||
+    p.type !== "MARKET" ||
+    other.type !== "MARKET" ||
+    peer.state.native
+  )
+    return false;
+  const manual = p.mode === "MANUAL" ? p : other;
+  const grid = p.mode === "GRID" ? p : other;
+  return (
+    !!grid[manual.side]?.enabled &&
+    (!peer.state.leg || peer.state.leg.side === manual.side)
+  );
+}
+
+export function allocatedSize(legs: (Leg | undefined)[], side: Direction) {
+  return rounded(
+    legs.reduce((sum, l) => {
+      if (!l) return sum;
+      check(l.side === side && positive(l.left), "存在反向仓位，禁止自动对冲");
+      return sum + l.left;
+    }, 0),
+  );
 }

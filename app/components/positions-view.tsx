@@ -613,7 +613,7 @@ export function PositionsView({
                           </>
                         )}
                       </td>
-                      <td className={rowPnl >= 0 ? "positive" : "negative"}>
+                      <td className={rowPnl===0?"":rowPnl>0?"position-gain":"position-loss"}>
                         <b>
                           {rowPnl >= 0 ? "+" : ""}
                           {rowPnl.toFixed(2)} USDT
@@ -1256,7 +1256,7 @@ export function PositionsView({
                   <span>当前盈亏</span>
                   <b
                     className={
-                      entryValidationPnl >= 0 ? "positive" : "negative"
+                      entryValidationPnl===0?"":entryValidationPnl>0?"position-gain":"position-loss"
                     }
                   >
                     {entryValidationPnl >= 0 ? "+" : ""}
@@ -1267,7 +1267,7 @@ export function PositionsView({
                   <span>当前 ROE</span>
                   <b
                     className={
-                      entryValidationRoe >= 0 ? "positive" : "negative"
+                      entryValidationRoe===0?"":entryValidationRoe>0?"position-gain":"position-loss"
                     }
                   >
                     {entryValidationRoe >= 0 ? "+" : ""}

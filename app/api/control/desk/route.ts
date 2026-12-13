@@ -13,12 +13,14 @@ import {
   authorize,
   heartbeat,
   unpack,
+  peerPlan,
   save,
   safeMessage,
   type Row,
 } from "../../../../lib/desk-runner";
 import {
   initialState,
+  shareable,
   checkAddition,
   nativeOrders,
   validate,
@@ -186,6 +188,13 @@ export async function POST(req: Request) {
         p.cap <= c.maxOrderNotionalUsdt && p.leverage <= c.maxLeverage,
         "请核对账户单笔及杠杆上限",
       );
+      if (!grid) {
+        const peer = await peerPlan(user.email, p, id);
+        check(
+          !peer || shareable(p, peer),
+          "同合约仅可共用同向的 Kraken 手动市价单与网格，原生保护需独占",
+        );
+      }
       const state = initialState();
       state.paused = grid;
       if (existing) {
@@ -200,6 +209,11 @@ export async function POST(req: Request) {
             JSON.stringify({
               ...state,
               history: s.history,
+              realizedGross:
+                p.accountId === current?.config.accountId &&
+                p.symbol === current.config.symbol
+                  ? s.realizedGross
+                  : undefined,
               total: s.total,
               lastAt: s.lastAt,
             }),
@@ -259,8 +273,11 @@ export async function POST(req: Request) {
         p.mode === "GRID" && s.paused && !s.ticket && !s.leg,
         "只可启动空仓的暂停网格",
       );
-      const conflict = await deskConflict(user.email, p.accountId, p.symbol);
-      if (conflict) return conflict;
+      const peer = await peerPlan(user.email, p, id);
+      check(
+        !peer || shareable(p, peer),
+        "同合约仅可共用同向的 Kraken 手动市价单与网格，原生保护需独占",
+      );
       await authorize(user.email, p, existing.credential_iv);
       validate(p, await deskRule(p.venue, p.symbol));
       delete s.previous;
@@ -289,6 +306,10 @@ export async function POST(req: Request) {
         "持仓已变化或缺少保护单权限",
       );
       await authorize(user.email, p, existing.credential_iv, true, true);
+      check(
+        !(await peerPlan(user.email, p, id)),
+        "共享仓位使用各计划独立的服务器止盈止损，不能启用原生保护",
+      );
       const orders = nativeOrders(p, s, await deskRule(p.venue, p.symbol));
       s.native = {
         orders,
@@ -332,7 +353,7 @@ export async function POST(req: Request) {
         const conflict = await deskConflict(user.email, p.accountId, p.symbol);
         if (conflict) return conflict;
       }
-      return reply({error:"计划状态变化，请刷新核对"},409);
+      return reply({ error: "计划状态变化，请刷新核对" }, 409);
     }
     return reply({ id });
   } catch (e) {

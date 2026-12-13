@@ -140,3 +140,46 @@ test("native Kraken guards split exact units, round by direction and suppress lo
  assert.equal(nextTicket(p,s,r).close,true);
  }
 });
+
+test("Kraken allocation migration preserves live plans and serializes same-symbol writes",()=>{
+ const db=new DatabaseSync(":memory:");
+ db.exec(readFileSync("drizzle/0091_desk_plans.sql","utf8"));
+ const insert=db.prepare("INSERT OR IGNORE INTO desk_plans VALUES(?, 'owner', ?, 'PF_AAVEUSD', 'iv', ?,?,1,1,0,0,0)");
+ const add=(id,mode,account="a",state={},type="MARKET",venue="KRAKEN_FUTURES")=>insert.run(id,account,JSON.stringify({mode,type,venue}),JSON.stringify(state)).changes;
+ assert.equal(add("manual","MANUAL"),1);
+ db.exec(readFileSync("drizzle/0092_kraken_allocations.sql","utf8"));
+ assert.equal(add("grid","GRID"),1);
+ assert.equal(add("grid2","GRID"),0);
+ const update=db.prepare("UPDATE OR IGNORE desk_plans SET state=? WHERE id=?");
+ assert.equal(update.run('{"native":{}}',"manual").changes,0);
+ assert.equal(update.run('{"ticket":{}}',"manual").changes,1);
+ assert.equal(update.run('{"ticket":{}}',"grid").changes,0);
+ assert.equal(update.run('{}',"manual").changes,1);
+ assert.equal(update.run('{"ticket":{}}',"grid").changes,1);
+ assert.equal(add("protected","MANUAL","b",{native:{}}),1);
+ assert.equal(add("blocked","GRID","b"),0);
+ assert.equal(add("limit","MANUAL","c",{},"LIMIT"),1);
+ assert.equal(add("blocked2","GRID","c"),0);
+ assert.equal(add("other","MANUAL","d",{},"MARKET","BINANCE_USDM"),1);
+ assert.equal(add("blocked3","GRID","d",{},"MARKET","BINANCE_USDM"),0);
+ db.close();
+});
+test("same-direction plans own their cost, quantity, exits and realized gross",async()=>{
+ const {allocatedSize,shareable}=await import("../lib/desk-plan.ts");
+ const grid={...plan(),venue:"KRAKEN_FUTURES",symbol:"PF_AAVEUSD",leverage:1,cap:10};
+ const manual={...grid,mode:"MANUAL"};
+ const leg={side:"LONG",price:95,original:.06,left:.06,taken:0,trailing:false};
+ const m={...running(),leg:{...leg,left:.03,original:.03,price:90}};
+ assert.equal(shareable(grid,{config:manual,state:m}),true);
+ assert.equal(shareable(grid,{config:manual,state:{...m,native:{}}}),false);
+ assert.equal(allocatedSize([leg,m.leg],"LONG"),.09);
+ assert.throws(()=>allocatedSize([leg,m.leg],"SHORT"));
+ const r={...rule(99),symbol:grid.symbol,notional:0};
+ m.ticket=nextTicket(manual,m,r);
+ assert.equal(m.ticket.size,.03);
+ settle(manual,m,r,.03,99,"FILLED");
+ assert.equal(m.realizedGross,.27);
+ assert.equal(allocatedSize([leg,m.leg],"LONG"),.06);
+ assert.equal(leg.price,95);
+ assert.equal(nextTicket(grid,{...running(),leg},r),undefined);
+});

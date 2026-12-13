@@ -5,7 +5,7 @@ import type {
   TradingAccount,
 } from "../client/workspace-model";
 import {
-  minimum,
+  shareable,minimum,
   rounded,
   targets,
   up,
@@ -1025,7 +1025,7 @@ export function TradingDesk({
               {list.map((job) => {
                 const { config: p, state: s, id } = job;
                 const other = grid && s.paused && !s.done && !s.leg && !s.ticket
-                  ? jobs.find(x=>x.active && x.id!==id && x.config.accountId===p.accountId && x.config.symbol===p.symbol)
+                  ? jobs.find(x=>x.active && x.id!==id && x.config.accountId===p.accountId && x.config.symbol===p.symbol && !shareable(p,x))
                   : undefined;
                 const conflict = other ? "同账户 "+p.symbol+" 已有"+(other.config.mode==="MANUAL"?"手动":"网格")+
                   (other.state.leg ? (other.state.leg.side==="LONG"?"多仓 ":"空仓 ")+fmt(other.state.leg.left) : "活动计划")+
@@ -1052,6 +1052,7 @@ export function TradingDesk({
                     >
                       {status(s)}
                     </span>
+                    {p.venue==="KRAKEN_FUTURES" && s.realizedGross!=null && <small className={s.realizedGross>0?"position-gain":s.realizedGross<0?"position-loss":""}>已实现毛盈亏 {s.realizedGross} USD</small>}
                     {s.leg && (
                       <small>
                         {s.leg.side === "LONG" ? "多" : "空"} · 剩余{" "}
@@ -1242,6 +1243,7 @@ export function TradingDesk({
                   " · " +
                   (dialog.p.at ? date(dialog.p.at) : "立即")}
             </p>
+            {dialog.p.venue==="KRAKEN_FUTURES" && ["SUBMIT","START"].includes(dialog.action) && <p>同合约可共享一份手动市价计划与一份同向网格。共享时按计划独立记账，反向开仓信号跳过，仅由服务器止盈止损。</p>}
             {["SUBMIT", "START", "SAVE"].includes(dialog.action) && (
               <>
                 {grid && (

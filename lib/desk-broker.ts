@@ -28,6 +28,8 @@ import {
 import {
   check,
   nativeFields,
+  allocatedSize,
+  type Leg,
   rounded,
   type Plan,
   type State,
@@ -60,6 +62,7 @@ export async function prepareExecution(
   s: State,
   t: Ticket,
   r: Market,
+  peer?: Leg,
 ) {
   const symbol = p.symbol;
   const side =
@@ -86,6 +89,7 @@ export async function prepareExecution(
       readFlexWallet(keys),
       readFuturesSnapshot(keys),
     ]);
+    const total = allocatedSize([s.leg, peer], t.side);
     const existing = book.positions.filter((x) => x.symbol === symbol);
     check(
       !book.orders.some(
@@ -102,11 +106,10 @@ export async function prepareExecution(
       "已有同合约挂单",
     );
     check(
-      t.close || adding
+      total > 0
         ? existing.length === 1 &&
             existing[0].side.toUpperCase() === t.side &&
-            existing[0].size === s.leg?.left &&
-            (!adding || Math.abs(existing[0].price - s.leg.price) <= r.tick / 2)
+            existing[0].size === total
         : !existing.length,
       "Kraken 实际持仓与计划不符",
     );
@@ -114,8 +117,7 @@ export async function prepareExecution(
       t.close ||
         (wallet.available > value * 1.01 &&
           r.instrument &&
-          rounded(t.size + (adding ? s.leg!.left : 0)) <=
-            r.instrument.maxPositionSize),
+          rounded(t.size + total) <= r.instrument.maxPositionSize),
       "保证金不足或超过合约数量限制",
     );
     const fields = new URLSearchParams({

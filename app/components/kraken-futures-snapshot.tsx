@@ -58,7 +58,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
               (j) =>
                 j.config.venue === "KRAKEN_FUTURES" &&
                 j.config.accountId === accountId &&
-                j.state.leg,
+                (j.active || !!j.state.leg),
             ),
           );
           setOnline(data.online);
@@ -93,7 +93,13 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
     const l = job.state.leg;
     const add = action === "ADD";
     const title =
-      accountId + " · " + p.symbol + " · " + (l.side === "LONG" ? "多" : "空");
+      (p.mode === "GRID" ? "网格 " + p.name : "手动") +
+      " · " +
+      accountId +
+      " · " +
+      p.symbol +
+      " · " +
+      (l.side === "LONG" ? "多" : "空");
     setMessage("");
     let quantity: number | undefined;
     if (add) {
@@ -190,6 +196,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
         !error &&
         jobs.some(
           (j) =>
+            !!j.state.leg &&
             !snapshot.positions.some(
               (p) =>
                 p.symbol === j.config.symbol &&
@@ -206,206 +213,267 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
             <table>
               <PositionTableHead />
               <tbody>
-                {snapshot.positions.map((position) => {
-                  const job = jobs.find(
+                {snapshot.positions.flatMap((position) => {
+                  const group = jobs.filter(
+                    (j) => j.config.symbol === position.symbol,
+                  );
+                  const allocations = group.filter(
                     (j) =>
                       j.config.symbol === position.symbol &&
                       j.state.leg?.side === position.side.toUpperCase(),
                   );
-                  const p = job?.config,
-                    s = job?.state,
-                    l = s?.leg;
-                  const matched = l && l.left === position.size;
-                  const fresh =
-                    !!s?.observed && Math.abs(now - s.observed) < 20000;
-                  const mark = fresh ? s?.previous : undefined;
-                  const sign = position.side === "long" ? 1 : -1;
-                  const pnl =
-                    mark === undefined
-                      ? undefined
-                      : (mark - position.price) * position.size * sign;
-                  const trigger = (percent: number) =>
-                    rounded(
-                      l!.price * (1 + (sign * percent) / (100 * p!.leverage)),
-                    );
-                  const blocked =
-                    busy ||
-                    sending ||
-                    !!error ||
-                    !matched ||
-                    !online ||
-                    !!s?.ticket ||
-                    !!s?.forceClose ||
-                    snapshot.orders.some(
-                      (o) =>
-                        o.symbol === position.symbol &&
-                        !(
-                          o.reduceOnly &&
-                          o.orderId &&
-                          s?.native?.orders.some(
-                            (g) => g.exchangeId === o.orderId,
-                          )
-                        ),
-                    ) ||
-                    now - snapshot.receivedAt > 90000;
-                  return (
-                    <tr key={position.symbol + position.side}>
-                      <td>
-                        <strong>{position.symbol}</strong>
-                        <br />
-                        {sign === 1 ? "多" : "空"} · Kraken
-                      </td>
-                      <td>
-                        {position.size}
-                        <br />
-                        Flex · 杠杆未返回
-                      </td>
-                      <td>
-                        开 {position.price}
-                        <br />持 {l?.price ?? "—"}
-                        <br />标 {mark ?? "—"}
-                      </td>
-                      <td>—</td>
-                      <td>
-                        {pnl === undefined ? "—" : pnl.toFixed(5) + " USD"}
-                        <br />
-                        ROE —
-                      </td>
-                      <td>
-                        {!online
-                          ? "执行状态未知"
-                          : !job
-                            ? "未匹配托管计划"
-                            : !matched
-                              ? "数量不一致"
-                              : s?.ticket
-                                ? "委托待核对"
-                                : s?.addition
-                                  ? "加仓待执行"
-                                  : s?.forceClose
-                                    ? "平仓待执行"
-                                    : !fresh
-                                      ? "监控数据过期"
-                                      : s?.error
-                                        ? "执行异常"
-                                        : "数量及方向一致"}
-                        {s?.error && <p role="alert">{s.error}</p>}
-                      </td>
-                      <td>
-                        {p && l ? (
-                          <>
-                            <strong>
-                              {s?.native
-                                ? s.error ||
-                                  !online ||
-                                  !matched ||
-                                  (s.native.checked &&
-                                    now - s.native.checked > 40000)
-                                  ? "原生保护待核对"
-                                  : s.native.status
-                                : matched &&
-                                    online &&
-                                    fresh &&
-                                    !s?.ticket &&
-                                    !s?.error &&
-                                    !s?.forceClose
-                                  ? "服务器监控中"
-                                  : "计划参数 · 请核对"}
-                            </strong>
-                            {targets(p).map((v, i) => (
-                              <div key={i}>
-                                止盈 {v}% ·{" "}
-                                {s?.native?.orders[i + 1]?.trigger ??
-                                  trigger(v)}{" "}
-                                {s?.native
-                                  ? s.native.orders[i + 1]?.filled ===
-                                    s.native.orders[i + 1]?.size
-                                    ? "已执行"
-                                    : s.native.orders[i + 1]?.filled
-                                      ? "部分成交"
-                                      : ""
-                                  : i < l.taken
-                                    ? "已执行"
-                                    : ""}
-                              </div>
-                            ))}
-                            <div>
-                              止损 {p.stop}% ·{" "}
-                              {s?.native?.orders[0]?.trigger ?? trigger(p.stop)}
-                            </div>
-                            {s?.native && (
-                              <small>
-                                已获订单号{" "}
-                                {
-                                  s.native.orders.filter((o) => o.exchangeId)
-                                    .length
+                  const total = rounded(
+                    allocations.reduce(
+                      (sum, j) => sum + (j.state.leg?.left ?? 0),
+                      0,
+                    ),
+                  );
+                  return (allocations.length ? allocations : [undefined]).map(
+                    (job) => {
+                      const p = job?.config,
+                        s = job?.state,
+                        l = s?.leg;
+                      const matched =
+                        l &&
+                        total === position.size &&
+                        !group.some(
+                          (j) => j.state.leg && j.state.leg.side !== l.side,
+                        );
+                      const fresh =
+                        !!s?.observed && Math.abs(now - s.observed) < 20000;
+                      const mark = fresh ? s?.previous : undefined;
+                      const sign = position.side === "long" ? 1 : -1;
+                      const pnl =
+                        mark === undefined
+                          ? undefined
+                          : (mark - (l?.price ?? position.price)) *
+                            (l?.left ?? position.size) *
+                            sign;
+                      const trigger = (percent: number) =>
+                        rounded(
+                          l!.price *
+                            (1 + (sign * percent) / (100 * p!.leverage)),
+                        );
+                      const blocked =
+                        busy ||
+                        sending ||
+                        !!error ||
+                        !matched ||
+                        !online ||
+                        group.some((j) => !!j.state.ticket) ||
+                        !!s?.forceClose ||
+                        snapshot.orders.some(
+                          (o) =>
+                            o.symbol === position.symbol &&
+                            !(
+                              o.reduceOnly &&
+                              o.orderId &&
+                              s?.native?.orders.some(
+                                (g) => g.exchangeId === o.orderId,
+                              )
+                            ),
+                        ) ||
+                        now - snapshot.receivedAt > 90000;
+                      return (
+                        <tr key={job?.id ?? position.symbol + position.side}>
+                          <td>
+                            <strong>{position.symbol}</strong>
+                            <br />
+                            {sign === 1 ? "多" : "空"} · Kraken
+                            <small>
+                              {p?.mode === "GRID"
+                                ? "网格 · " + p.name
+                                : p
+                                  ? "手动"
+                                  : "外部仓位"}
+                            </small>
+                          </td>
+                          <td>
+                            {l?.left ?? position.size}
+                            <small>交易所合计 {position.size}</small>
+                            <br />
+                            Flex · 杠杆未返回
+                          </td>
+                          <td>
+                            交易所均价 {position.price}
+                            <br />持 {l?.price ?? "—"}
+                            <br />标 {mark ?? "—"}
+                          </td>
+                          <td>—</td>
+                          <td>
+                            <b
+                              className={
+                                pnl === undefined || pnl === 0
+                                  ? ""
+                                  : pnl > 0
+                                    ? "position-gain"
+                                    : "position-loss"
+                              }
+                            >
+                              {pnl === undefined
+                                ? "—"
+                                : (pnl > 0 ? "+" : "") +
+                                  pnl.toFixed(5) +
+                                  " USD"}
+                            </b>
+                            {s && (
+                              <small
+                                className={
+                                  !s.realizedGross
+                                    ? ""
+                                    : s.realizedGross > 0
+                                      ? "position-gain"
+                                      : "position-loss"
                                 }
-                                /{s.native.orders.length} ·{" "}
-                                {s.native.checked
-                                  ? new Date(
-                                      s.native.checked,
-                                    ).toLocaleTimeString()
-                                  : "未完成核验"}
+                              >
+                                已实现毛盈亏 {s.realizedGross ?? 0} USD
                               </small>
                             )}
-                            {p.split && p.trail && (
-                              <div>
-                                末格回撤 {p.floor}% ·{" "}
-                                {l.trailing ? "已启用" : "待触发"}
-                              </div>
+                            <br />
+                            ROE —
+                          </td>
+                          <td>
+                            {!online
+                              ? "执行状态未知"
+                              : !job
+                                ? "未匹配托管计划"
+                                : !matched
+                                  ? "数量不一致"
+                                  : s?.ticket
+                                    ? "委托待核对"
+                                    : s?.addition
+                                      ? "加仓待执行"
+                                      : s?.forceClose
+                                        ? "平仓待执行"
+                                        : !fresh
+                                          ? "监控数据过期"
+                                          : s?.error
+                                            ? "执行异常"
+                                            : "数量及方向一致"}
+                            {s?.error && <p role="alert">{s.error}</p>}
+                          </td>
+                          <td>
+                            {p && l ? (
+                              <>
+                                <strong>
+                                  {s?.native
+                                    ? s.error ||
+                                      !online ||
+                                      !matched ||
+                                      (s.native.checked &&
+                                        now - s.native.checked > 40000)
+                                      ? "原生保护待核对"
+                                      : s.native.status
+                                    : matched &&
+                                        online &&
+                                        fresh &&
+                                        !s?.ticket &&
+                                        !s?.error &&
+                                        !s?.forceClose
+                                      ? "服务器监控中"
+                                      : "计划参数 · 请核对"}
+                                </strong>
+                                {targets(p).map((v, i) => (
+                                  <div key={i}>
+                                    止盈 {v}% ·{" "}
+                                    {s?.native?.orders[i + 1]?.trigger ??
+                                      trigger(v)}{" "}
+                                    {s?.native
+                                      ? s.native.orders[i + 1]?.filled ===
+                                        s.native.orders[i + 1]?.size
+                                        ? "已执行"
+                                        : s.native.orders[i + 1]?.filled
+                                          ? "部分成交"
+                                          : ""
+                                      : i < l.taken
+                                        ? "已执行"
+                                        : ""}
+                                  </div>
+                                ))}
+                                <div>
+                                  止损 {p.stop}% ·{" "}
+                                  {s?.native?.orders[0]?.trigger ??
+                                    trigger(p.stop)}
+                                </div>
+                                {s?.native && (
+                                  <small>
+                                    已获订单号{" "}
+                                    {
+                                      s.native.orders.filter(
+                                        (o) => o.exchangeId,
+                                      ).length
+                                    }
+                                    /{s.native.orders.length} ·{" "}
+                                    {s.native.checked
+                                      ? new Date(
+                                          s.native.checked,
+                                        ).toLocaleTimeString()
+                                      : "未完成核验"}
+                                  </small>
+                                )}
+                                {p.split && p.trail && (
+                                  <div>
+                                    末格回撤 {p.floor}% ·{" "}
+                                    {l.trailing ? "已启用" : "待触发"}
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              "无匹配计划"
                             )}
-                          </>
-                        ) : (
-                          "无匹配计划"
-                        )}
-                      </td>
-                      <td>
-                        <div className="live-position-actions">
-                          {job && !s?.native && (
-                            <button
-                              className="text-action"
-                              type="button"
-                              disabled={
-                                blocked ||
-                                !fresh ||
-                                !!s?.addition ||
-                                !!l?.taken ||
-                                !!(p?.split && p.trail)
-                              }
-                              onClick={() => act(job, "PROTECT")}
-                            >
-                              原生保护
-                            </button>
-                          )}
-                          <button
-                            className="text-action"
-                            type="button"
-                            disabled={blocked}
-                            onClick={() => job && act(job, "CLOSE")}
-                          >
-                            平仓
-                          </button>
-                          <button
-                            className="text-action"
-                            type="button"
-                            disabled={
-                              blocked ||
-                              !!s?.native ||
-                              !fresh ||
-                              !!s?.addition ||
-                              !!s?.error ||
-                              s?.paused ||
-                              !!l?.taken ||
-                              l?.left !== l?.original ||
-                              p?.mode !== "MANUAL"
-                            }
-                            onClick={() => job && act(job, "ADD")}
-                          >
-                            加仓
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                          </td>
+                          <td>
+                            <div className="live-position-actions">
+                              {group.length > 1 && (
+                                <small>共享 · 服务器保护</small>
+                              )}
+                              {group.length === 1 && job && !s?.native && (
+                                <button
+                                  className="text-action"
+                                  type="button"
+                                  disabled={
+                                    blocked ||
+                                    !fresh ||
+                                    !!s?.addition ||
+                                    !!l?.taken ||
+                                    !!(p?.split && p.trail)
+                                  }
+                                  onClick={() => act(job, "PROTECT")}
+                                >
+                                  原生保护
+                                </button>
+                              )}
+                              <button
+                                className="text-action"
+                                type="button"
+                                disabled={blocked}
+                                onClick={() => job && act(job, "CLOSE")}
+                              >
+                                平仓
+                              </button>
+                              <button
+                                className="text-action"
+                                type="button"
+                                disabled={
+                                  blocked ||
+                                  !!s?.native ||
+                                  !fresh ||
+                                  !!s?.addition ||
+                                  !!s?.error ||
+                                  s?.paused ||
+                                  !!l?.taken ||
+                                  l?.left !== l?.original ||
+                                  p?.mode !== "MANUAL"
+                                }
+                                onClick={() => job && act(job, "ADD")}
+                              >
+                                加仓
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    },
                   );
                 })}
               </tbody>
