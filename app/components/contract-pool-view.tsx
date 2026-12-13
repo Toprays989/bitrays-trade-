@@ -1,5 +1,6 @@
 "use client";
 
+import { KrakenContractPool } from "./kraken-contract-pool";
 import { useMemo, useState } from "react";
 
 export type ContractPoolItem = {
@@ -110,6 +111,16 @@ export function ContractPoolView({
       .slice(0, 20);
   }, [catalog, catalogQuery]);
 
+  const [venue, setVenue] = useState("Binance");
+  const selector = (
+    <label className="account-filter"><select aria-label="合约平台" value={venue}
+      onChange={(event) => setVenue(event.target.value)}>
+      <option>Binance</option>
+      <option>Kraken</option>
+    </select></label>
+  );
+  if (venue === "Kraken") return <KrakenContractPool selector={selector} />;
+
   return (
       <div className="work-page">
         <section className="panel control-panel">
@@ -121,6 +132,7 @@ export function ContractPoolView({
               </p>
             </div>
             <div className="panel-actions">
+              {selector}
               <span
                 className={
                   marketStatus?.reachable ? "guard" : "source-tag danger-source"

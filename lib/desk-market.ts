@@ -1,3 +1,4 @@
+import { poolRows } from "./kraken-pool";
 import { krakenContracts } from "./desk-catalog";
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
@@ -60,12 +61,22 @@ export async function krakenBars(symbol: string) {
   check(/^PF_[A-Z0-9]+USD$/.test(symbol), "合约代码无效");
   return (await publicData("tickers", symbol, true)).bars;
 }
-export async function krakenCatalog() {
+async function krakenMarketData() {
   const [a, b] = await Promise.all([
     publicData("instruments"),
     publicData("tickers"),
   ]);
-  const rows = krakenContracts(a.instruments, b.tickers);
+  return { instruments: a.instruments, tickers: b.tickers, time: b.time };
+}
+export async function krakenPoolSnapshot() {
+  const { instruments, tickers, time } = await krakenMarketData();
+  const rows = poolRows(instruments, tickers);
+  check(rows.length && time, "Kraken 暂无合约快照");
+  return { rows, time };
+}
+export async function krakenCatalog() {
+  const { instruments, tickers } = await krakenMarketData();
+  const rows = krakenContracts(instruments, tickers);
   check(rows.length, "Kraken 暂无可交易合约，请刷新重试");
   return rows;
 }
