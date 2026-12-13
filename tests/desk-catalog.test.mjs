@@ -96,3 +96,8 @@ test("429 blocks repeated public requests", async (t) => {
     assert.equal((await desk(new Request(url + "instruments"))).status, 503);
   assert.equal(upstream.mock.callCount(), 1);
 });
+test("Kraken aliases resolve full contract codes and prioritize BTC over wrapped assets",()=>{
+ const list=["PF_WBTCUSD","PF_XBTUSD","PF_AAVEUSD"].map(symbol=>({symbol,price:1}));
+ for(const text of ["BTC","PF_BTCUSD","BTC-USDT-PERP","BTC/USD 永续合约"])assert.equal(contractMatches(list,text)[0].symbol,"PF_XBTUSD");
+ assert.equal(contractMatches(list,"pf_aave-usd")[0].symbol,"PF_AAVEUSD");
+});

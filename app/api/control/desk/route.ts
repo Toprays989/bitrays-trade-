@@ -19,6 +19,7 @@ import {
 import {
   initialState,
   checkAddition,
+  nativeOrders,
   validate,
   check,
   type Plan,
@@ -127,7 +128,7 @@ export async function POST(req: Request) {
         (action === "CANCEL" &&
           ticketId &&
           ticketId === current?.state.ticket?.id) ||
-        ((action === "CLOSE" || action === "ADD") &&
+        ((action === "CLOSE" || action === "ADD" || action === "PROTECT") &&
           legId &&
           legId === current?.state.lastAt) ||
         (action === "PAUSE" && existing.active === 1),
@@ -147,7 +148,8 @@ export async function POST(req: Request) {
       action === "START" ||
       action === "SUBMIT" ||
       action === "CLOSE" ||
-      action === "ADD";
+      action === "ADD" ||
+      action === "PROTECT";
     if (control) {
       check(isSecureCredentialRequest(req), "请通过安全连接启用实盘");
       check(
@@ -273,6 +275,25 @@ export async function POST(req: Request) {
       );
       s.ticket.cancel = true;
       s.paused = true;
+    } else if (action === "PROTECT") {
+      check(
+        existing.active &&
+          s.leg &&
+          s.lastAt === legId &&
+          s.leg.left === expectedSize &&
+          user.permissions.includes("trade:position:risk_edit") &&
+          user.permissions.includes("trade:order:cancel"),
+        "持仓已变化或缺少保护单权限",
+      );
+      await authorize(user.email, p, existing.credential_iv, true, true);
+      const orders = nativeOrders(p, s, await deskRule(p.venue, p.symbol));
+      s.native = {
+        orders,
+        side: s.leg.side,
+        basis: s.leg.price,
+        expires: now + 60000,
+        status: "待提交",
+      };
     } else if (action === "ADD") {
       check(
         existing.active &&
@@ -288,6 +309,10 @@ export async function POST(req: Request) {
       checkAddition(p, s, rule, quantity);
       s.addition = { size: quantity, expires: now + 15000 };
     } else if (action === "CLOSE") {
+      check(
+        !s.native || !s.native.orders.some((o) => o.sent && !o.exchangeId),
+        "保护单回报待核对",
+      );
       check(
         !s.forceClose &&
           (expectedSize === undefined || expectedSize === s.leg?.left),

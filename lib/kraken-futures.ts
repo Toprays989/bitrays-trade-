@@ -10,6 +10,8 @@ export type FuturesPosition = {
 
 export type FuturesOrder = {
   orderId?: string;
+  clientId?: string;
+  stopPrice?: number;
   symbol: string;
   side: "buy" | "sell";
   orderType: string;
@@ -69,8 +71,13 @@ export function parseFuturesSnapshot(positions: unknown, orders: unknown): Futur
           !validAmount(unfilledSize) || typeof reduceOnly !== "boolean") {
         throw new Error("Kraken 挂单数据异常");
       }
-      const id = record(item).order_id;
+      const raw=record(item);
+      const id = raw.order_id ?? raw.orderId;
+      const client=raw.cliOrdId ?? raw.cli_ord_id;
+      const trigger=raw.stopPrice ?? raw.stop_price;
       return { symbol, side, orderType, filledSize, unfilledSize, reduceOnly,
+        ...(typeof client==="string"?{clientId:client}:{}),
+        ...(typeof trigger==="number"?{stopPrice:trigger}:{}),
         ...(typeof id === "string" ? { orderId: id } : {}) };
     }),
   };

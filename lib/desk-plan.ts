@@ -70,6 +70,14 @@ export type Leg = {
   trailing: boolean;
 };
 export type State = {
+  native?: {
+    orders: GuardOrder[];
+    expires: number;
+    checked?: number;
+    status: string;
+    side: Direction;
+    basis: number;
+  };
   round: number;
   counts: Record<string, number>;
   total: number;
@@ -278,6 +286,7 @@ export function checkAddition(p: Plan, s: State, r: Rule, size: number) {
       l.side === p.side &&
       !s.done &&
       !s.ticket &&
+      !s.native &&
       !s.forceClose &&
       !s.paused &&
       !l.taken &&
@@ -312,6 +321,7 @@ export function nextTicket(
   const fresh = s.observed && now - s.observed < 30000;
   s.observed = now;
   const id = () => "nq" + crypto.randomUUID().replaceAll("-", "");
+  if (s.native && !s.forceClose) return;
   if (s.leg) {
     const l = s.leg;
     const profit = rounded(
@@ -462,4 +472,87 @@ export function settle(
     }
   }
   delete s.ticket;
+}
+
+export type GuardOrder = {
+  id: string;
+  kind: "stp" | "take_profit";
+  size: number;
+  trigger: number;
+  exchangeId?: string;
+  sent?: number;
+  filled?: number;
+  cancelAt?: number;
+};
+export function nativeOrders(p: Plan, s: State, r: Rule): GuardOrder[] {
+  const l = s.leg;
+  check(
+    l &&
+      !s.done &&
+      !s.forceClose &&
+      !s.ticket &&
+      !s.addition &&
+      !s.native &&
+      !l.taken &&
+      l.original === l.left &&
+      !l.trailing &&
+      !(p.split && p.trail) &&
+      p.venue === "KRAKEN_FUTURES" &&
+      p.symbol === r.symbol &&
+      p.leverage === 1,
+    "仅支持未减仓、无末格回撤的 Kraken 托管仓位",
+  );
+  const sign = l.side === "LONG" ? 1 : -1,
+    levels = targets(p);
+  check(
+    levels.length <= 10 &&
+      r.tick > 0 &&
+      r.step > 0 &&
+      Math.abs(Date.now() - r.time) < 15000,
+    "行情过期或止盈超过十档",
+  );
+  const part = rounded(
+    Math.floor(l.left / levels.length / r.step + 1e-9) * r.step,
+  );
+  const prices = new Set<number>();
+  return [p.stop, ...levels].map((v, i) => {
+    const trigger = rounded(
+      (sign === 1
+        ? Math.ceil((l.price * (1 + v / 100)) / r.tick - 1e-9)
+        : Math.floor((l.price * (1 - v / 100)) / r.tick + 1e-9)) * r.tick,
+    );
+    const size =
+      i === 0
+        ? l.left
+        : i === levels.length
+          ? rounded(l.left - part * (i - 1))
+          : part;
+    check(
+      trigger > 0 &&
+        (trigger - r.price) * sign * (i ? 1 : -1) > 0 &&
+        !prices.has(trigger) &&
+        size >= r.minimum &&
+        up(size, r.step) === size,
+      "已触及保护价、触发价重叠或数量未对齐",
+    );
+    prices.add(trigger);
+    return {
+      id: "nqp" + crypto.randomUUID().replaceAll("-", ""),
+      kind: i ? "take_profit" : "stp",
+      trigger,
+      size,
+    };
+  });
+}
+export function nativeFields(symbol: string, side: Direction, o: GuardOrder) {
+  return new URLSearchParams({
+    symbol,
+    side: side === "LONG" ? "sell" : "buy",
+    orderType: o.kind,
+    cliOrdId: o.id,
+    reduceOnly: "true",
+    triggerSignal: "mark",
+    stopPrice: String(o.trigger),
+    size: String(o.size),
+  });
 }

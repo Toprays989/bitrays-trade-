@@ -1,7 +1,7 @@
 import type { exchangeCredentials } from "../db/schema";
 import { credentialContext, decryptCredential } from "./credential-vault";
 import { krakenAccountKeys } from "./kraken-account";
-import { krakenTransport, type deskRule } from "./desk-market";
+import { krakenTransport, deskRule } from "./desk-market";
 import {
   readFlexWallet,
   readFuturesSnapshot,
@@ -27,6 +27,7 @@ import {
 } from "./binance-spot-live";
 import {
   check,
+  nativeFields,
   rounded,
   type Plan,
   type State,
@@ -86,7 +87,20 @@ export async function prepareExecution(
       readFuturesSnapshot(keys),
     ]);
     const existing = book.positions.filter((x) => x.symbol === symbol);
-    check(!book.orders.some((x) => x.symbol === symbol), "已有同合约挂单");
+    check(
+      !book.orders.some(
+        (x) =>
+          x.symbol === symbol &&
+          !(
+            t.close &&
+            x.reduceOnly &&
+            s.native?.orders.some(
+              (o) => o.exchangeId && o.exchangeId === x.orderId,
+            )
+          ),
+      ),
+      "已有同合约挂单",
+    );
     check(
       t.close || adding
         ? existing.length === 1 &&
@@ -292,4 +306,195 @@ export async function cancelTicket(c: Account, p: Plan, t: Ticket) {
   return c.exchange === "BINANCE_SPOT"
     ? cancelBinanceSpotOrder(keys, p.symbol, t.id)
     : cancelLiveOrder(keys, p.symbol, t.id);
+}
+
+// Persist each intent before sending. Never replay a lost acknowledgement.
+export async function manageNative(
+  c: Account,
+  p: Plan,
+  s: State,
+  persist: () => Promise<void>,
+) {
+  const n = s.native!,
+    l = s.leg;
+  check(
+    c.exchange === "KRAKEN_FUTURES" && p.venue === c.exchange,
+    "保护单账户不匹配",
+  );
+  const keys = await krakenAccountKeys(c),
+    relay = krakenTransport();
+  const book = await readFuturesSnapshot(keys);
+  const positions = book.positions.filter((x) => x.symbol === p.symbol);
+  const open = book.orders.filter((x) => x.symbol === p.symbol);
+  const owned = new Set<(typeof open)[number]>();
+  for (const o of n.orders) {
+    if (!o.sent) continue;
+    const match = open.find((x) =>
+      o.exchangeId ? x.orderId === o.exchangeId : x.clientId === o.id,
+    );
+    if (!match) continue;
+    check(
+      match.orderId &&
+        match.reduceOnly &&
+        match.side === (n.side === "LONG" ? "sell" : "buy") &&
+        (match.stopPrice == null ||
+          Math.abs(match.stopPrice - o.trigger) < 1e-9) &&
+        (o.kind === "stp"
+          ? ["stp", "stop", "stop_loss"]
+          : ["take_profit", "takeprofit"]
+        ).includes(match.orderType.toLowerCase()) &&
+        match.unfilledSize > 0 &&
+        match.unfilledSize <= o.size + 1e-10,
+      "原生保护单回报不一致",
+    );
+    o.exchangeId = match.orderId;
+    owned.add(match);
+  }
+  const missing = n.orders.filter(
+    (o) =>
+      o.sent &&
+      !open.some((x) => x.orderId && x.orderId === o.exchangeId) &&
+      o.filled !== o.size,
+  );
+  if (!positions.length) {
+    n.status = "平仓后清理保护单";
+    for (const x of owned) {
+      const o = n.orders.find((y) => y.exchangeId === x.orderId)!;
+      check(!o.cancelAt || Date.now() - o.cancelAt > 60000, "等待撤单核对");
+      o.cancelAt = Date.now();
+      await persist();
+      const reply = await signedPost(
+        keys,
+        relay,
+        "cancelorder",
+        new URLSearchParams({ order_id: o.exchangeId! }),
+      );
+      check(
+        reply.result === "success" &&
+          reply.cancelStatus?.status === "cancelled",
+        "保护单撤单待核对",
+      );
+    }
+    if (owned.size) return;
+    check(!missing.some((o) => !o.exchangeId), "保护单回报未知，请核对交易所");
+    delete s.native;
+    delete s.leg;
+    delete s.forceClose;
+    s.paused = true;
+    s.done = p.mode === "MANUAL";
+    return;
+  }
+  check(
+    l &&
+      positions.length === 1 &&
+      positions[0].side.toUpperCase() === n.side &&
+      owned.size === open.length,
+    "存在其他委托或持仓方向已变化",
+  );
+  const pos = positions[0];
+  if (pos.size !== l.left || missing.length) {
+    const { fills } = (await readResource(
+      { ...keys, reader: relay },
+      "fills",
+    )) as {
+      fills: {
+        order_id: string;
+        symbol: string;
+        size: number;
+        price: number;
+        fill_id: string;
+      }[];
+    };
+    const totals = n.orders.map((o) => {
+      if (!o.exchangeId) return 0;
+      const rows = [
+        ...new Map(
+          fills
+            .filter(
+              (f) =>
+                f.symbol === p.symbol &&
+                f.order_id === o.exchangeId &&
+                f.fill_id,
+            )
+            .map((f) => [f.fill_id, f]),
+        ).values(),
+      ];
+      return rounded(rows.reduce((a, b) => a + b.size, 0));
+    });
+    check(
+      totals.every(
+        (v, i) => v >= (n.orders[i].filled ?? 0) && v <= n.orders[i].size,
+      ) && rounded(l.original - totals.reduce((a, b) => a + b, 0)) === pos.size,
+      "保护单成交与持仓不一致，请核对",
+    );
+    n.orders.forEach((o, i) => (o.filled = totals[i]));
+    l.left = pos.size;
+    l.taken = n.orders.filter(
+      (o) => o.kind === "take_profit" && o.filled === o.size,
+    ).length;
+    check(
+      missing.every((o) => o.filled === o.size),
+      "保护单缺失或状态未知，禁止重复挂单",
+    );
+  }
+  const rule = await deskRule(p.venue, p.symbol);
+  s.previous = rule.price;
+  s.observed = rule.time;
+  const next = n.orders.find((o) => !o.sent);
+  if (!next) {
+    check(
+      n.orders.every(
+        (o) =>
+          o.filled === o.size ||
+          open.some((x) => x.orderId && x.orderId === o.exchangeId),
+      ),
+      "原生保护单未全部确认",
+    );
+    const stop = open.find((x) => x.orderId === n.orders[0].exchangeId);
+    check(stop && stop.unfilledSize + 1e-10 >= l.left, "止损数量不足，需核对");
+    n.checked = Date.now();
+    n.status = "交易所已核对";
+    return;
+  }
+  check(
+    n.expires > Date.now() && l.left === l.original && !s.forceClose,
+    "保护单提交超时或已减仓，请核对",
+  );
+  check(
+    Math.abs(pos.price - n.basis) <= rule.tick / 2 &&
+      Date.now() - rule.time < 15000 &&
+      (next.trigger - rule.price) *
+        (n.side === "LONG" ? 1 : -1) *
+        (next.kind === "stp" ? -1 : 1) >
+        0,
+    "持仓均价已变化或已触发保护价",
+  );
+  next.sent = Date.now();
+  n.status = "等待交易所确认";
+  await persist();
+  const result = await signedPost(
+    keys,
+    relay,
+    "sendorder",
+    nativeFields(p.symbol, n.side, next),
+  );
+  const ack = result.sendStatus;
+  if (result.result === "success" && ack?.order_id) {
+    next.exchangeId = ack.order_id;
+    return;
+  }
+  if (
+    !n.orders[0].exchangeId &&
+    ack &&
+    [
+      "invalidSize",
+      "invalidPrice",
+      "insufficientAvailableFunds",
+      "wouldNotReducePosition",
+    ].includes(ack.status)
+  ) {
+    delete s.native;
+    throw Error("止损被拒，恢复服务器监控");
+  }
+  throw Error("保护单回报待核对，禁止重发");
 }

@@ -87,7 +87,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
       clearInterval(book);
     };
   }, [accountId, refresh]);
-  async function act(job: Job, action: "CLOSE" | "ADD") {
+  async function act(job: Job, action: "CLOSE" | "ADD" | "PROTECT") {
     if (sending || !job.state.leg) return;
     const { config: p, state: s } = job;
     const l = job.state.leg;
@@ -116,9 +116,15 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
       !window.confirm(
         title +
           "\n" +
-          (add
-            ? "实盘市价加仓 " + quantity + "，成交后按新均价重算止盈止损。"
-            : "实盘只减仓市价平仓 " + l.left + "，并停止此计划继续开仓。") +
+          (action === "PROTECT"
+            ? "实盘挂出只减仓止损 " +
+              p.stop +
+              "% 和止盈 " +
+              targets(p).join(" / ") +
+              "%，按标记价格触发市价单。切换后停止本地重复触发，禁止加仓。若仅部分挂单成功，请立即核对交易所。"
+            : add
+              ? "实盘市价加仓 " + quantity + "，成交后按新均价重算止盈止损。"
+              : "实盘只减仓市价平仓 " + l.left + "，并停止此计划继续开仓。") +
           "\n确认提交？",
       )
     )
@@ -143,7 +149,9 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
       const data = await response.json();
       setMessage(
         response.ok
-          ? "已提交执行请求，等待交易所成交。请刷新核对持仓。"
+          ? action === "PROTECT"
+            ? "已申请原生保护，请等待交易所逐单核对。"
+            : "已提交执行请求，等待交易所成交。请刷新核对持仓。"
           : data.error || "请求被拒绝，请刷新核对",
       );
       if (response.ok) {
@@ -163,7 +171,8 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
         <div>
           <h2>{accountId} · Kraken 合约</h2>
           <p>
-            止盈止损由服务器按标记价格触发，停机或断线时无法执行。实盘开关关闭时无法执行。预估浮盈亏未计手续费及资金费。
+            默认由服务器监控，停机或关闭实盘时无法触发。原生保护按 Kraken
+            标记价格触发，以交易所实际挂单为准。预估浮盈亏未计手续费及资金费。
           </p>
         </div>
         <button
@@ -227,7 +236,17 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
                     !online ||
                     !!s?.ticket ||
                     !!s?.forceClose ||
-                    snapshot.orders.some((o) => o.symbol === position.symbol) ||
+                    snapshot.orders.some(
+                      (o) =>
+                        o.symbol === position.symbol &&
+                        !(
+                          o.reduceOnly &&
+                          o.orderId &&
+                          s?.native?.orders.some(
+                            (g) => g.exchangeId === o.orderId,
+                          )
+                        ),
+                    ) ||
                     now - snapshot.receivedAt > 90000;
                   return (
                     <tr key={position.symbol + position.side}>
@@ -276,24 +295,59 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
                         {p && l ? (
                           <>
                             <strong>
-                              {matched &&
-                              online &&
-                              fresh &&
-                              !s?.ticket &&
-                              !s?.error &&
-                              !s?.forceClose
-                                ? "服务器监控中"
-                                : "计划参数 · 请核对"}
+                              {s?.native
+                                ? s.error ||
+                                  !online ||
+                                  !matched ||
+                                  (s.native.checked &&
+                                    now - s.native.checked > 40000)
+                                  ? "原生保护待核对"
+                                  : s.native.status
+                                : matched &&
+                                    online &&
+                                    fresh &&
+                                    !s?.ticket &&
+                                    !s?.error &&
+                                    !s?.forceClose
+                                  ? "服务器监控中"
+                                  : "计划参数 · 请核对"}
                             </strong>
                             {targets(p).map((v, i) => (
                               <div key={i}>
-                                止盈 {v}% · {trigger(v)}{" "}
-                                {i < l.taken ? "已执行" : ""}
+                                止盈 {v}% ·{" "}
+                                {s?.native?.orders[i + 1]?.trigger ??
+                                  trigger(v)}{" "}
+                                {s?.native
+                                  ? s.native.orders[i + 1]?.filled ===
+                                    s.native.orders[i + 1]?.size
+                                    ? "已执行"
+                                    : s.native.orders[i + 1]?.filled
+                                      ? "部分成交"
+                                      : ""
+                                  : i < l.taken
+                                    ? "已执行"
+                                    : ""}
                               </div>
                             ))}
                             <div>
-                              止损 {p.stop}% · {trigger(p.stop)}
+                              止损 {p.stop}% ·{" "}
+                              {s?.native?.orders[0]?.trigger ?? trigger(p.stop)}
                             </div>
+                            {s?.native && (
+                              <small>
+                                已获订单号{" "}
+                                {
+                                  s.native.orders.filter((o) => o.exchangeId)
+                                    .length
+                                }
+                                /{s.native.orders.length} ·{" "}
+                                {s.native.checked
+                                  ? new Date(
+                                      s.native.checked,
+                                    ).toLocaleTimeString()
+                                  : "未完成核验"}
+                              </small>
+                            )}
                             {p.split && p.trail && (
                               <div>
                                 末格回撤 {p.floor}% ·{" "}
@@ -307,6 +361,22 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
                       </td>
                       <td>
                         <div className="live-position-actions">
+                          {job && !s?.native && (
+                            <button
+                              className="text-action"
+                              type="button"
+                              disabled={
+                                blocked ||
+                                !fresh ||
+                                !!s?.addition ||
+                                !!l?.taken ||
+                                !!(p?.split && p.trail)
+                              }
+                              onClick={() => act(job, "PROTECT")}
+                            >
+                              原生保护
+                            </button>
+                          )}
                           <button
                             className="text-action"
                             type="button"
@@ -320,6 +390,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
                             type="button"
                             disabled={
                               blocked ||
+                              !!s?.native ||
                               !fresh ||
                               !!s?.addition ||
                               !!s?.error ||
@@ -347,6 +418,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
                   <th>挂单合约</th>
                   <th>方向</th>
                   <th>类型</th>
+                  <th>触发价</th>
                   <th>已成交</th>
                   <th>剩余</th>
                   <th>只减仓</th>
@@ -358,6 +430,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
                     <td>{order.symbol}</td>
                     <td>{order.side === "buy" ? "买" : "卖"}</td>
                     <td>{order.orderType}</td>
+                    <td>{order.stopPrice ?? "—"}</td>
                     <td>{order.filledSize}</td>
                     <td>{order.unfilledSize}</td>
                     <td>{order.reduceOnly ? "是" : "否"}</td>

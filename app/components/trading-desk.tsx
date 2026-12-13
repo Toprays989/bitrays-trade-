@@ -216,26 +216,38 @@ export function TradingDesk({
     spot = venue === "BINANCE_SPOT",
     usd = venue === "KRAKEN_FUTURES";
   const [contracts, setContracts] = useState<{symbol:string;price:number}[]>([]);
+  const [catalogRetry,retryCatalog]=useState(0);
+  const [cached,setCached]=useState(false);
   const [catalogError, setCatalogError] = useState("");
   useEffect(() => {
     if (!open || !usd || !form.credentialId) return;
     let alive = true;
+    const key="kraken-symbols-v1";
     async function load() {
       try {
         const data = await api<{contracts: typeof contracts}>("?venue=KRAKEN_FUTURES&catalog=1");
         if (alive) {
           setContracts(data.contracts);
+          setCached(false);
+          try{sessionStorage.setItem(key,JSON.stringify({at:Date.now(),rows:data.contracts.map(x=>x.symbol)}))}catch{/* Storage is optional. */}
           setCatalogError("");
         }
       } catch (e) {
-        if (alive) setCatalogError((e as Error).message);
+        if (!alive) return;
+        setCached(true);
+        setCatalogError((e as Error).message);
+        try{
+          const saved=JSON.parse(sessionStorage.getItem(key) || "null");
+          if (Array.isArray(saved?.rows) && Date.now()-saved.at<86400000)
+            setContracts(saved.rows.filter((x:unknown)=>typeof x==="string"&&/^PF_[A-Z0-9]+USD$/.test(x)).map((symbol:string)=>({symbol,price:0})));
+        }catch{/* Keep the last in-memory list. */}
       }
     }
     void load();
     const timer = setInterval(load, 60000);
     return () => { alive = false; clearInterval(timer); };
-  }, [open, usd, form.credentialId, version, refresh]);
-  const searching = usd && !/^PF_[A-Z0-9]+USD$/.test(symbol);
+  }, [open, usd, form.credentialId, version, refresh,catalogRetry]);
+  const searching = usd && (!/^PF_[A-Z0-9]+USD$/.test(symbol) || (contracts.length>0 && !cached && !contracts.some(x=>x.symbol===symbol)));
   const matches = usd ? contractMatches(contracts, symbol) : [];
   function chooseSymbol(value: string) {
     setRule(undefined);
@@ -249,7 +261,7 @@ export function TradingDesk({
   }
   const c = choices.find((x) => x.id === form.credentialId);
   const first = choices[0];
-  const q = rule?.symbol === symbol ? rule : undefined;
+  const q = !searching && rule?.symbol === symbol ? rule : undefined;
   const [clock, setClock]=useState(()=>Date.now());
   const current = q && clock-q.time<15000;
   useEffect(()=>{
@@ -456,7 +468,8 @@ export function TradingDesk({
         <input
           list="td-symbols"
           value={symbol}
-          placeholder={usd ? "搜索 AAVE 或 PF_AAVEUSD" : "BTCUSDT"}
+          onFocus={e=>{if(usd)e.target.select()}}
+          placeholder={usd ? "搜索 BTC、AAVE 或完整合约" : "BTCUSDT"}
           onChange={(e) => chooseSymbol(e.target.value)}
           onKeyDown={(e) => {
             if (searching && e.key === "Enter") {
@@ -472,13 +485,14 @@ export function TradingDesk({
           <option key={x} value={x} />
         ))}
       </datalist>
-      {searching && symbol && contracts.length > 0 && (
+      {usd && catalogError && <button type="button" onClick={()=>retryCatalog(x=>x+1)}>刷新 Kraken 合约{contracts.length>0?"（当前使用缓存）":""}</button>}
+      {searching && contracts.length > 0 && (
         <div className="td-matches">
           {matches.length ? matches.slice(0, 8).map(x => (
             <button type="button" key={x.symbol} onClick={() => chooseSymbol(x.symbol)}>
-              {x.symbol} · {rounded(x.price)} USD
+              {x.symbol}{!cached && " · "+rounded(x.price)+" USD"}
             </button>
-          )) : "没有匹配的可交易合约"}
+          )) : "无匹配的 Kraken USD 线性永续合约，可能暂停交易或暂缺报价"}
         </div>
       )}
       <label>
@@ -558,7 +572,7 @@ export function TradingDesk({
         {c?.liveTradingEnabled
           ? "已授权实盘"
           : "未授权，请在子账号管理中校验并启用"}
-        。止盈止损由服务器轮询触发，断线或停机期间无法执行。
+        。默认由服务器轮询止盈止损，停机期间无法执行。{usd && "成交后可在仓位管理单独确认启用 Kraken 原生保护。"}
       </p>
       {quoteError && <p role="alert">{quoteError}</p>}
       <div className="td-fields">

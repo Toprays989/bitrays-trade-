@@ -6,7 +6,12 @@ import { resolveStoredAccess } from "./control-access-policy";
 import { liveTradingAllowedByServer } from "./live-trading-control";
 import { check, nextTicket, settle, type Plan, type State } from "./desk-plan";
 import { deskRule } from "./desk-market";
-import { prepareExecution, lookup, cancelTicket } from "./desk-broker";
+import {
+  manageNative,
+  prepareExecution,
+  lookup,
+  cancelTicket,
+} from "./desk-broker";
 
 export type Row = {
   id: string;
@@ -101,7 +106,9 @@ export async function heartbeat() {
 
 export async function save(row: Row, s: State, delay = 0) {
   const now = Date.now();
-  const active = Number(!s.done && (!s.paused || !!s.ticket || !!s.leg));
+  const active = Number(
+    !!s.native || (!s.done && (!s.paused || !!s.ticket || !!s.leg)),
+  );
   const res = await env.DB.prepare(
     "UPDATE desk_plans SET state=?,active=?,revision=revision+1,due=?,updated=? WHERE id=? AND owner=? AND revision=? AND deleted=0",
   )
@@ -170,6 +177,11 @@ async function run(row: Row) {
           await cancelTicket(c, p, t);
         }
       } else s.error = "订单状态未知，只查询不重发";
+    } else if (s.native && (!s.forceClose || !s.leg)) {
+      await authorize(row.owner, p, row.credential_iv, true, true);
+      await manageNative(c, p, s, async () => {
+        check(await save(row, s, 60000), "保护单状态已变化");
+      });
     } else {
       const rule = await deskRule(p.venue, p.symbol);
       const ticket = nextTicket(p, s, rule);
@@ -216,13 +228,27 @@ async function run(row: Row) {
       }
     }
   } catch (e) {
+    if (s.native && !s.native.orders.some((o) => o.sent)) delete s.native;
+    if (s.native && s.forceClose && !s.ticket && s.leg) delete s.forceClose;
     delete s.addition;
     s.error = s.ticket
       ? "待核对，禁止重发 · " + safeMessage(e)
       : safeMessage(e);
     if (!s.ticket && !s.leg) s.paused = true;
   }
-  await save(row, s, s.error ? 5000 : 1500);
+  await save(
+    row,
+    s,
+    s.native && !s.ticket && !s.forceClose
+      ? s.error
+        ? 20000
+        : s.native.checked
+          ? 15000
+          : 1000
+      : s.error
+        ? 5000
+        : 1500,
+  );
 }
 export async function runDesk() {
   const now = Date.now();

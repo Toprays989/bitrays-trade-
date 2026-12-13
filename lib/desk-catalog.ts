@@ -45,9 +45,11 @@ export function contractMatches(
   const term = query
     .trim()
     .toUpperCase()
-    .replace(/^PF_/, "")
-    .replace(/[\s/-]/g, "")
+    .replace(/^PF[_ /-]?/, "")
+    .replace(/[\s/_:-]/g, "")
+    .replace(/(PERPETUAL|PERP|永续合约|永续)$/, "")
     .replace(/USDT?$/, "");
+  const exact = term === "BTC" ? "XBT" : term;
   const base = (s: string) => s.slice(3, -3);
   return list
     .filter(
@@ -57,6 +59,6 @@ export function contractMatches(
     )
     .sort(
       (a, b) =>
-        Number(base(b.symbol) === term) - Number(base(a.symbol) === term),
+        Number(base(b.symbol) === exact) - Number(base(a.symbol) === exact),
     );
 }

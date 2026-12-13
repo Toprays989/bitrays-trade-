@@ -107,3 +107,30 @@ test("Kraken additions use actual fills, preserve exit policy and reject stale o
  const tp=make();assert.equal(nextTicket(p,tp,{...r,price:107}).key,"TP");
  assert.equal(tp.addition,undefined);
 });
+
+test("native Kraken guards split exact units, round by direction and suppress local duplicates",async()=>{
+ const {nativeOrders,nativeFields}=await import("../lib/desk-plan.ts");
+ const p={...plan(),mode:"MANUAL",venue:"KRAKEN_FUTURES",symbol:"PF_AAVEUSD",leverage:1,split:true};
+ const r={...rule(89.4),symbol:p.symbol,tick:.01,notional:0};
+ for(const side of ["LONG","SHORT"]){
+ const s={...running(),leg:{price:89.36,original:.04,left:.04,taken:0,side,trailing:false}};
+ const orders=nativeOrders(p,s,r);
+ assert.deepEqual(orders.map(x=>x.trigger),side==="LONG"?[71.49,93.83,98.3,102.77]:[107.23,84.89,80.42,75.95]);
+ assert.deepEqual(orders.map(x=>x.size),[.04,.01,.01,.02]);
+ for(const o of orders){
+ const f=nativeFields(p.symbol,side,o);
+ assert.equal(f.get("side"),side==="LONG"?"sell":"buy");
+ assert.equal(f.get("reduceOnly"),"true");
+ assert.equal(f.get("triggerSignal"),"mark");
+ assert.equal(f.get("orderType"),o===orders[0]?"stp":"take_profit");
+ assert.equal(f.has("limitPrice"),false);
+ }
+ assert.throws(()=>nativeOrders({...p,trail:true},s,r));
+ assert.throws(()=>nativeOrders(p,s,{...r,price:150}));
+ s.native={orders};
+ assert.throws(()=>nativeOrders(p,s,r));
+ assert.equal(nextTicket(p,s,{...r,price:150}),undefined);
+ s.forceClose=true;
+ assert.equal(nextTicket(p,s,r).close,true);
+ }
+});
