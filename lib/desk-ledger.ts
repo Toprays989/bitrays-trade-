@@ -2,16 +2,29 @@ import type { Job } from "./desk-plan";
 
 export function deskGross(job: Job) {
   const closed = deskLedger(job, Date.now()).orders.filter(
-    (o) => o.settled && o.close && o.size > 0,
+    (o) =>
+      o.settled &&
+      o.close &&
+      o.size > 0 &&
+      o.accountId === job.config.accountId &&
+      o.symbol === job.config.symbol &&
+      o.venue === job.config.venue,
   );
   if (closed.some((o) => o.gross == null)) return undefined;
   return Number(closed.reduce((sum, o) => sum + (o.gross ?? 0), 0).toFixed(10));
 }
 export function deskLedger(job: Job, now: number) {
   const { config: p, state: s } = job;
-  const events = [...s.history].reverse();
-  let quantity = 0,
-    average = 0;
+  // History is newest first. Native fill snapshots are cumulative.
+  const seen = new Set<string>();
+  const events = s.history
+    .filter((e) => {
+      if (seen.has(e.id)) return false;
+      seen.add(e.id);
+      return true;
+    })
+    .reverse();
+  const inventory = new Map<string, { quantity: number; average: number }>();
   const base = {
     accountId: p.accountId,
     symbol: p.symbol,
@@ -21,6 +34,16 @@ export function deskLedger(job: Job, now: number) {
     plan: job.id,
   };
   const orders = events.map((e) => {
+    const key = JSON.stringify([
+      e.venue ?? p.venue,
+      e.accountId ?? p.accountId,
+      e.symbol ?? p.symbol,
+      e.side,
+    ]);
+    let { quantity, average } = inventory.get(key) ?? {
+      quantity: 0,
+      average: 0,
+    };
     const basis =
       e.basis ??
       (e.close && quantity >= e.size - 1e-10 && average > 0
@@ -39,6 +62,7 @@ export function deskLedger(job: Job, now: number) {
         quantity += e.size;
       }
     }
+    inventory.set(key, { quantity, average });
     return {
       ...base,
       ...e,
@@ -46,7 +70,12 @@ export function deskLedger(job: Job, now: number) {
       basis,
       gross,
       purpose: e.purpose ?? (e.close ? "平仓" : "开仓"),
-      trigger: undefined as number | undefined,
+      deviation:
+        e.signalPrice && e.signalPrice > 0 && e.price > 0 && e.size > 0
+          ? (e.price / e.signalPrice - 1) *
+            100 *
+            ((e.side === "LONG") !== e.close ? 1 : -1)
+          : undefined,
     };
   });
   const t = s.ticket;
@@ -57,8 +86,12 @@ export function deskLedger(job: Job, now: number) {
       id: t.id,
       exchangeId: t.exchangeId,
       time: t.sent,
-      size: t.size,
-      price: t.limit ?? 0,
+      requested: t.size,
+      size: t.filled ?? 0,
+      limit: t.limit,
+      signalPrice: t.signalPrice,
+      deviation: undefined,
+      price: t.average ?? 0,
       side: t.side,
       close: t.close,
       status: s.error
@@ -82,7 +115,9 @@ export function deskLedger(job: Job, now: number) {
         id: o.id,
         exchangeId: o.exchangeId,
         time: o.sent ?? 0,
-        size: o.size,
+        requested: o.size,
+        size: o.filled ?? 0,
+        deviation: undefined,
         price: 0,
         side: s.native.side,
         close: true,
@@ -105,7 +140,9 @@ export function deskLedger(job: Job, now: number) {
     }
   const l = s.leg,
     mark =
-      s.observed && Math.abs(now - s.observed) < 20000 ? s.previous : undefined;
+      s.observed && now >= s.observed && now - s.observed < 20000
+        ? s.previous
+        : undefined;
   const position = l
     ? {
         ...base,

@@ -183,3 +183,22 @@ test("same-direction plans own their cost, quantity, exits and realized gross",a
  assert.equal(leg.price,95);
  assert.equal(nextTicket(grid,{...running(),leg},r),undefined);
 });
+
+test("terminal partial TP only retries the residual at its target, partial stop stays protective",()=>{
+ const s=running(),p={...plan(),mode:"MANUAL",split:true};
+ s.ticket=nextTicket(p,s,rule());settle(p,s,rule(),.1,100,"FILLED");
+ s.ticket=nextTicket(p,s,rule(103));assert.equal(s.ticket.size,.03);
+ settle(p,s,rule(),.01,103,"CANCELED");
+ assert.equal(nextTicket(p,s,rule(101)),undefined);
+ s.ticket=nextTicket(p,s,rule(103));assert.equal(s.ticket.size,.02);
+ settle(p,s,rule(),.02,103,"FILLED");
+ assert.equal(s.leg.taken,1);
+ s.ticket=nextTicket(p,s,rule(105));assert.equal(s.ticket.size,.03);
+ settle(p,s,rule(),.01,105,"EXPIRED");
+ s.ticket=nextTicket(p,s,rule(89));assert.equal(s.ticket.size,.06);
+ settle(p,s,rule(),.02,89,"CANCELED");
+ s.ticket=nextTicket(p,s,rule(100));assert.equal(s.ticket.key,"STOP");
+ assert.equal(s.ticket.size,.04);
+ assert.equal(nextTicket(p,s,rule(100)),undefined);
+ settle(p,s,rule(),.04,100,"FILLED");assert.equal(s.done,true);
+});

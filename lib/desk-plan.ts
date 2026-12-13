@@ -55,6 +55,8 @@ export type Ticket = {
   size: number;
   close: boolean;
   limit?: number;
+  signalPrice?: number;
+  average?: number;
   key: string;
   sent: number;
   exchangeId?: string;
@@ -67,6 +69,8 @@ export type Leg = {
   original: number;
   left: number;
   taken: number;
+  takeRemaining?: number;
+  stopStarted?: boolean;
   trailing: boolean;
 };
 export type State = {
@@ -96,6 +100,10 @@ export type State = {
   history: {
     exchangeId?: string;
     basis?: number;
+    requested?: number;
+    limit?: number;
+    trigger?: number;
+    signalPrice?: number;
     purpose?: string;
     accountId?: string;
     venue?: Plan["venue"];
@@ -333,7 +341,7 @@ export function nextTicket(
   const prev = s.previous;
   s.previous = r.price;
   const fresh = s.observed && now - s.observed < 30000;
-  s.observed = now;
+  s.observed = r.time;
   const id = () => "nq" + crypto.randomUUID().replaceAll("-", "");
   if (s.native && !s.forceClose) return;
   if (s.leg) {
@@ -344,7 +352,10 @@ export function nextTicket(
     const tp = targets(p);
     const last = l.taken >= tp.length - 1;
     const stop =
-      s.forceClose || profit <= p.stop || (l.trailing && profit <= p.floor);
+      s.forceClose ||
+      l.stopStarted ||
+      profit <= p.stop ||
+      (l.trailing && profit <= p.floor);
     const addition = s.addition;
     delete s.addition;
     if (!stop && profit < tp[l.taken]) {
@@ -369,7 +380,7 @@ export function nextTicket(
       id: id(),
       side: l.side,
       close: true,
-      size: stop || all ? l.left : part,
+      size: stop ? l.left : (l.takeRemaining ?? (all ? l.left : part)),
       key: stop ? "STOP" : "TP",
       sent: now,
     };
@@ -426,6 +437,9 @@ export function settle(
   s.history = [
     {
       id: t.id,
+      requested: t.size,
+      limit: t.limit,
+      signalPrice: t.signalPrice,
       exchangeId: t.exchangeId,
       basis: t.close ? s.leg?.price : undefined,
       purpose: t.close
@@ -482,7 +496,19 @@ export function settle(
           (price - s.leg.price) * filled * (s.leg.side === "LONG" ? 1 : -1),
       );
     s.leg.left = rounded(s.leg.left - filled);
-    if (filled === t.size) {
+    // A terminal cancel can still contain fills. Never replay a whole tranche.
+    const outstanding = rounded(t.size - filled);
+    if (t.key === "STOP" && s.leg.left > 1e-10) {
+      s.leg.stopStarted = true;
+    } else if (
+      t.key === "TP" &&
+      outstanding > 0 &&
+      (outstanding >= r.minimum || outstanding === s.leg.left)
+    ) {
+      s.leg.takeRemaining = outstanding;
+    } else if (t.key === "TP") {
+      // Sub-minimum residue stays in the position for the final exit.
+      delete s.leg.takeRemaining;
       s.leg.taken++;
       if (p.split && p.trail && s.leg.taken === p.parts - 1)
         s.leg.trailing = true;

@@ -79,7 +79,7 @@ export async function GET(req: Request) {
     )
       .bind(user.email)
       .all<Row>();
-    return reply({ jobs: rows.results.map(unpack), online: await heartbeat() });
+    return reply({ jobs: rows.results.map(unpack), online: await heartbeat(), serverTime: Date.now() });
   } catch (e) {
     return reply({ error: safeMessage(e) }, 400);
   }

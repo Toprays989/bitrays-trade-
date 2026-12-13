@@ -172,6 +172,7 @@ async function run(row: Row) {
       const result = await lookup(c, p, t);
       if (result.id) t.exchangeId = result.id;
       t.filled = result.filled;
+      t.average = result.filled > 0 && result.price > 0 ? result.price : undefined;
       if (
         [
           "FILLED",
@@ -246,6 +247,7 @@ async function run(row: Row) {
         );
         await authorize(row.owner, p, row.credential_iv, true, ticket.close);
         check(Date.now() - rule.time < 15000, "行情已过期，请重新确认");
+        ticket.signalPrice = rule.price;
         s.ticket = ticket;
         // Commit the client ID before any order write. A lost response is queried, never replayed.
         if (!(await save(row, s, 60000, expectedPeer))) {

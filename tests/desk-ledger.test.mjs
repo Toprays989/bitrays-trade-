@@ -33,3 +33,47 @@ test("plan records separate booked reductions, live inventory and unconfirmed or
   job.state.history[0].side = "SHORT";
   assert.equal(deskGross(job), -0.005);
 });
+
+test("ledger isolates account, symbol, venue and side and counts cumulative reports once", () => {
+  const config = { accountId: "a", symbol: "SOL", venue: "KRAKEN_FUTURES" };
+  const entry = { id: "e", size: 1, price: 100, side: "LONG" };
+  const close = {
+    id: "c",
+    size: 1,
+    price: 99,
+    close: true,
+    side: "LONG",
+    signalPrice: 100,
+  };
+  const job = {
+    config,
+    state: { history: [close, { ...close, size: 0.5 }, entry] },
+  };
+  assert.equal(deskGross(job), -1);
+  assert.equal(deskLedger(job, 1).orders[1].deviation.toFixed(3), "1.000");
+  for (const patch of [
+    { accountId: "b" },
+    { symbol: "BTC" },
+    { venue: "BINANCE_USDM" },
+    { side: "SHORT" },
+  ]) {
+    job.state.history = [close, { ...entry, ...patch }];
+    assert.equal(deskGross(job), undefined);
+  }
+  job.state.history = [{ ...close, basis: 90, accountId: "b" }];
+  assert.equal(deskGross(job), 0);
+  assert.equal(deskLedger(job, 1).orders[0].gross, 9);
+});
+test("a limit and requested size are never recorded as fills", () => {
+  const ticket = { id: "t", size: 2, limit: 110 };
+  const job = { config: {}, state: { ticket, history: [] } };
+  const row = () => deskLedger(job, 0).orders[0];
+  assert.equal(row().size, 0);
+  assert.equal(row().price, 0);
+  assert.equal(row().limit, 110);
+  Object.assign(ticket, { filled: 0.4, average: 108 });
+  assert.equal(row().size, 0.4);
+  assert.equal(row().price, 108);
+  assert.equal(row().requested, 2);
+  assert.equal(row().settled, false);
+});

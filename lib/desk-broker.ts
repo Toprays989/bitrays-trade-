@@ -401,6 +401,8 @@ export async function manageNative(
           id: o.id,
           exchangeId: o.exchangeId,
           basis: n.basis,
+          requested: o.size,
+          trigger: o.trigger,
           accountId: p.accountId,
           venue: p.venue,
           symbol: p.symbol,

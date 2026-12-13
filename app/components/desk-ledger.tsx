@@ -34,6 +34,7 @@ export function DeskLedger({
 }) {
   const [jobs, setJobs] = useState<Job[]>([]),
     [error, setError] = useState(""),
+    [serverNow, setServerNow] = useState(0),
     [updated, setUpdated] = useState(0),
     [refresh, setRefresh] = useState(0),
     [query, setQuery] = useState(""),
@@ -55,6 +56,7 @@ export function DeskLedger({
         if (alive) {
           setJobs(data.jobs);
           setUpdated(Date.now());
+          setServerNow(data.serverTime ?? Date.now());
           setError("");
         }
       } catch {
@@ -64,13 +66,20 @@ export function DeskLedger({
       }
     }
     void load();
+    document.addEventListener("visibilitychange", load);
     const timer = setInterval(load, 15000);
     return () => {
       alive = false;
+      document.removeEventListener("visibilitychange", load);
       clearInterval(timer);
     };
   }, [refresh]);
-  const ledgers = jobs.map((j) => deskLedger(j, updated));
+  useEffect(() => {
+    if (kind !== "positions" || !updated) return;
+    const timer = setInterval(() => setServerNow((now) => now + 1000), 1000);
+    return () => clearInterval(timer);
+  }, [kind, updated]);
+  const ledgers = jobs.map((j) => deskLedger(j, serverNow));
   const matches = (x: {
     accountId: string;
     symbol: string;
@@ -127,6 +136,8 @@ export function DeskLedger({
               ? "按计划计算浮盈亏，交易所实际仓位见下方。"
               : "最近 200 个计划，每个计划最多 100 条历史记录。"}{" "}
             未扣手续费及资金费，不与下方报表重复相加。
+            {kind === "orders" &&
+              "偏差按成交均价对比下单信号价计算，正值表示成交更贵或卖价更低。"}
           </p>
         </div>
         <div className="panel-actions">
@@ -161,6 +172,9 @@ export function DeskLedger({
         <>
           <p>
             {new Date(updated).toLocaleTimeString()} · {rows.length} 条　
+            {kind !== "orders" && rows.some((x) => x.gross == null) && (
+              <span>行情或成本缺失，合计仅含可计算记录　</span>
+            )}
             {kind !== "orders" &&
               ["USD", "USDT"].map((u) => {
                 const values = rows.filter(
@@ -191,8 +205,8 @@ export function DeskLedger({
                         "合约 / 来源",
                         "记录时间",
                         "用途",
-                        "数量",
-                        "均价 / 触发价",
+                        profit ? "成交量" : "成交量 / 委托量",
+                        profit ? "成交均价 / 成本" : "成交均价 / 委托信息",
                         profit ? "已实现毛盈亏" : "状态",
                         "订单号",
                       ]
@@ -222,9 +236,25 @@ export function DeskLedger({
                           {x.time ? new Date(x.time).toLocaleString() : "—"}
                         </td>
                         <td>{x.purpose}</td>
-                        <td>{x.size}</td>
                         <td>
-                          {fmt(x.price || x.trigger)} {unit(x.venue)}
+                          {x.size}
+                          {!profit && <> / {x.requested ?? "—"}</>}
+                        </td>
+                        <td>
+                          {fmt(x.price || undefined)} {unit(x.venue)}
+                          {!profit && x.limit != null && (
+                            <small>限价 {fmt(x.limit)}</small>
+                          )}
+                          {!profit && x.trigger != null && (
+                            <small>触发价 {fmt(x.trigger)}</small>
+                          )}
+                          {!profit && x.signalPrice != null && (
+                            <small>
+                              信号价 {fmt(x.signalPrice)}
+                              {x.deviation != null &&
+                                ` · 偏差 ${x.deviation.toFixed(4)}%`}
+                            </small>
+                          )}
                           {profit && <small>成本 {fmt(x.basis)}</small>}
                         </td>
                         <td>
