@@ -67,6 +67,12 @@ test("one active owner/account/symbol, immutable pending ID and independent acco
  const db=new DatabaseSync(":memory:");db.exec(readFileSync("drizzle/0091_desk_plans.sql","utf8"));
  const insert=db.prepare("INSERT INTO desk_plans VALUES(?, 'owner', ?, 'BTCUSDT', 'iv', '{}','{}',1,1,0,0,0)");
  insert.run("one","a");assert.throws(()=>insert.run("two","a"));insert.run("three","b");
+ db.exec("INSERT INTO desk_plans SELECT 'grid',owner,account,symbol,credential_iv,config,state,0,1,0,0,0 FROM desk_plans WHERE id='one'");
+ const start=db.prepare("UPDATE OR IGNORE desk_plans SET active=1,revision=revision+1 WHERE id='grid' AND revision=1");
+ assert.equal(start.run().changes,0);
+ assert.equal(db.prepare("SELECT active FROM desk_plans WHERE id='grid'").get().active,0);
+ db.exec("UPDATE desk_plans SET active=0 WHERE id='one'");
+ assert.equal(start.run().changes,1);
  const claim=db.prepare("UPDATE desk_plans SET revision=revision+1 WHERE id='one' AND revision=1");
  assert.equal(claim.run().changes,1);assert.equal(claim.run().changes,0);db.close();
 });

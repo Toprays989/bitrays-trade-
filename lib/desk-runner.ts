@@ -25,6 +25,7 @@ export type Row = {
 export function unpack(row: Row) {
   return {
     id: row.id,
+    active: row.active === 1,
     revision: row.revision,
     config: JSON.parse(row.config) as Plan,
     state: JSON.parse(row.state) as State,
@@ -110,7 +111,7 @@ export async function save(row: Row, s: State, delay = 0) {
     !!s.native || (!s.done && (!s.paused || !!s.ticket || !!s.leg)),
   );
   const res = await env.DB.prepare(
-    "UPDATE desk_plans SET state=?,active=?,revision=revision+1,due=?,updated=? WHERE id=? AND owner=? AND revision=? AND deleted=0",
+    "UPDATE OR IGNORE desk_plans SET state=?,active=?,revision=revision+1,due=?,updated=? WHERE id=? AND owner=? AND revision=? AND deleted=0",
   )
     .bind(
       JSON.stringify(s),

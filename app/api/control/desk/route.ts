@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { requirePermission, isResponse } from "../shared";
+import { deskConflict } from "../../../../lib/desk-guard";
 import { getSession } from "../../../../lib/app-auth";
 import { isSecureCredentialRequest } from "../../../../lib/credential-vault";
 import { isExchange } from "../../../../lib/account-exchange";
@@ -258,6 +259,8 @@ export async function POST(req: Request) {
         p.mode === "GRID" && s.paused && !s.ticket && !s.leg,
         "只可启动空仓的暂停网格",
       );
+      const conflict = await deskConflict(user.email, p.accountId, p.symbol);
+      if (conflict) return conflict;
       await authorize(user.email, p, existing.credential_iv);
       validate(p, await deskRule(p.venue, p.symbol));
       delete s.previous;
@@ -324,7 +327,13 @@ export async function POST(req: Request) {
       s.forceClose = true;
       s.paused = true;
     } else throw new Error("未知操作");
-    check(await save(existing, s), "状态变化，请刷新重试");
+    if (!(await save(existing, s))) {
+      if (action === "START") {
+        const conflict = await deskConflict(user.email, p.accountId, p.symbol);
+        if (conflict) return conflict;
+      }
+      return reply({error:"计划状态变化，请刷新核对"},409);
+    }
     return reply({ id });
   } catch (e) {
     return reply({ error: safeMessage(e) }, 409);

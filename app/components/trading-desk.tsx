@@ -1024,6 +1024,12 @@ export function TradingDesk({
             <tbody>
               {list.map((job) => {
                 const { config: p, state: s, id } = job;
+                const other = grid && s.paused && !s.done && !s.leg && !s.ticket
+                  ? jobs.find(x=>x.active && x.id!==id && x.config.accountId===p.accountId && x.config.symbol===p.symbol)
+                  : undefined;
+                const conflict = other ? "同账户 "+p.symbol+" 已有"+(other.config.mode==="MANUAL"?"手动":"网格")+
+                  (other.state.leg ? (other.state.leg.side==="LONG"?"多仓 ":"空仓 ")+fmt(other.state.leg.left) : "活动计划")+
+                  "，请核对仓位与挂单，或更换账户或合约" : "";
                 const account = (
                   <td>
                     {p.accountId}
@@ -1115,7 +1121,7 @@ export function TradingDesk({
                     </td>
                     <td>{s.total}</td>
                     <td>{date(s.lastAt)}</td>
-                    <td>{s.error || "—"}</td>
+                    <td>{conflict || s.error || "—"}</td>
                     <td>
                       {!s.leg && !s.ticket && (s.paused || s.done) && (
                         <>
@@ -1124,7 +1130,9 @@ export function TradingDesk({
                           )}
                           {grid && !s.done && (
                             <button
+                              title={conflict || undefined}
                               disabled={
+                                !!other ||
                                 !online ||
                                 !serverEnabled ||
                                 !credentials.find(
@@ -1133,7 +1141,7 @@ export function TradingDesk({
                               }
                               onClick={() => request("START", job)}
                             >
-                              启动
+                              {other ? "合约占用" : "启动"}
                             </button>
                           )}
                           <button

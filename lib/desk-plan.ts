@@ -102,7 +102,7 @@ export type State = {
     status: string;
   }[];
 };
-export type Job = { id: string; config: Plan; state: State; revision: number };
+export type Job = { active?: boolean; id: string; config: Plan; state: State; revision: number };
 export const initialState = (): State => ({
   round: 1,
   counts: {},
