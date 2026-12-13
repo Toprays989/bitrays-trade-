@@ -221,11 +221,13 @@ function MiniCandleChart({
   const safePan = Math.min(pan, maxPan);
   const end = Math.max(visibleCount, points.length - safePan);
   const visible = points.slice(Math.max(0, end - visibleCount), end);
+  const firstOpenTime = candles[0]?.openTime;
+  const lastOpenTime = candles.at(-1)?.openTime;
 
   useEffect(() => {
     setPan(0);
     setDragX(null);
-  }, [interval, candles.length, candles[0]?.openTime, candles.at(-1)?.openTime]);
+  }, [interval, candles.length, firstOpenTime, lastOpenTime]);
 
   if (!visible.length) return null;
 
@@ -355,7 +357,7 @@ export function ManualOrderBoard(props: ManualBoardProps) {
   if (props.executionEnvironment === "PAPER" && krakenPaper) {
     return (
       <div className="work-page">
-        <button type="button" onClick={() => setKrakenPaper(false)}>返回 Binance 虚拟盘（清空本次练习）</button>
+        <button type="button" onClick={() => setKrakenPaper(false)}>返回 Binance 虚拟盘</button>
         <KrakenPaperBoard />
       </div>
     );

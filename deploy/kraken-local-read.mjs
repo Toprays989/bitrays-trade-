@@ -1,26 +1,31 @@
-import { get } from "node:https";
+import { request as send } from "node:https";
 
-const paths = new Set(["accounts", "openpositions", "openorders", "tickers"]
+const paths = new Set(["accounts", "openpositions", "openorders", "tickers", "instruments", "fills"]
   .map((name) => "/derivatives/api/v3/" + name));
 
 // Only the TCP connection goes through the loopback SSH forward.
 // Node verifies the upstream certificate against Kraken's hostname.
-export function localKrakenRead(port) {
+export function localKrakenRead(port, allowTrading = false) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Kraken 转发端口无效");
   return async (request) => {
     const url = new URL(request.url);
     const host = "futures.kraken.com";
-    if (request.method !== "GET" || url.origin !== "https://" + host ||
-        url.search || !paths.has(url.pathname)) return new Response(null, { status: 403 });
+    const post = request.method === "POST" && allowTrading &&
+      ["/derivatives/api/v3/sendorder", "/derivatives/api/v3/cancelorder", "/derivatives/api/v3/orders/status"].includes(url.pathname);
+    if (url.origin !== "https://" + host || url.search ||
+        (!post && (request.method !== "GET" || !paths.has(url.pathname)))) return new Response(null, { status: 403 });
     const headers = { Host: host };
-    if (!url.pathname.endsWith("/tickers")) {
+    if (!url.pathname.endsWith("/tickers") && !url.pathname.endsWith("/instruments")) {
       headers.APIKey = request.headers.get("APIKey");
       headers.Authent = request.headers.get("Authent");
       if (!headers.APIKey || !headers.Authent) return new Response(null, { status: 401 });
     }
+    const body = post ? await request.text() : undefined;
+    if (post) headers["Content-Type"] = "application/x-www-form-urlencoded";
     return new Promise((resolve) => {
       const fail = () => resolve(new Response(null, { status: 502 }));
-      const connection = get({
+      const connection = send({
+        method: request.method,
         host: "127.0.0.1", port, servername: host, headers, path: url.pathname,
         signal: AbortSignal.timeout(12000),
       }, (res) => {
@@ -44,6 +49,7 @@ export function localKrakenRead(port) {
         })));
       });
       connection.on("error", fail);
+      connection.end(body);
     });
   };
 }

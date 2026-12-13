@@ -15,7 +15,7 @@ function QuoteTable({ market }: { market: KrakenMarket }) {
     async function refresh() {
       try {
         const response = await fetch(`/api/control/kraken-quotes?market=${market}`, {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(16000)]),
           cache: "no-store",
         });
         if (!response.ok) throw new Error("行情不可用");

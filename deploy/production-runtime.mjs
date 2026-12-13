@@ -36,11 +36,15 @@ if (process.env.NQ_LOCAL_KRAKEN_FILE) {
     workerOptions.serviceBindings = {
       ...workerOptions.serviceBindings,
       KRAKEN_READ: localKrakenRead(Number(process.env.NQ_KRAKEN_FORWARD_PORT)),
+      ...(process.env.NQ_KRAKEN_LIVE === "true" ? {
+        KRAKEN_TRADE: localKrakenRead(Number(process.env.NQ_KRAKEN_FORWARD_PORT), true),
+      } : {}),
     };
   }
   workerOptions.bindings = {
     ...workerOptions.bindings,
     NQ_KRAKEN_FUTURES_OWNER: process.env.NQ_KRAKEN_FUTURES_OWNER,
+    NQ_KRAKEN_MAX_USD: process.env.NQ_KRAKEN_MAX_USD ?? "0",
     NQ_KRAKEN_FUTURES_KEY: entries[0][1],
     NQ_KRAKEN_FUTURES_SECRET: entries[0][2],
   };

@@ -167,6 +167,7 @@ import { OrdersView } from "./components/orders-view";
 import { PositionsView } from "./components/positions-view";
 import { AccountDirectoryRow } from "./components/account-directory-row";
 import { KrakenWallet } from "./components/kraken-futures-snapshot";
+import { KrakenOrderControls } from "./components/kraken-order-controls";
 import {
   CredentialActionDialog,
   CredentialEditorDialog,
@@ -4184,6 +4185,8 @@ function WorkspacePage({
     ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   if (active === "manual")
     return (
+      <>
+      {localKraken && executionEnvironment === "LIVE" && <KrakenOrderControls />}
       <ManualOrderBoard
         tradingAccounts={tradingAccounts}
         exchangeCredentials={exchangeCredentials}
@@ -4194,6 +4197,7 @@ function WorkspacePage({
         executionEnvironment={executionEnvironment}
         setExecutionEnvironment={setExecutionEnvironment}
       />
+      </>
     );
 
   if (active === "paperTrading")

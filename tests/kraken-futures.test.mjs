@@ -18,7 +18,7 @@ test("Kraken private snapshot signs only the two GET paths and strips extra fiel
   const paths = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(options.method, "GET");
-    assert.equal(options.redirect, "error");
+    assert.equal(options.redirect, "manual");
     assert.equal(options.cache, "no-store");
     const address = new URL(url);
     assert.equal(address.origin, "https://futures.kraken.com");

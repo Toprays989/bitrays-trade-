@@ -1,5 +1,5 @@
-type Credentials = { apiKey: string; secret: string; reader?: typeof fetch };
-type Resource = "openpositions" | "openorders" | "accounts";
+export type Credentials = { apiKey: string; secret: string; reader?: typeof fetch };
+type Resource = "openpositions" | "openorders" | "accounts" | "fills";
 
 export type FuturesPosition = {
   symbol: string;
@@ -9,6 +9,7 @@ export type FuturesPosition = {
 };
 
 export type FuturesOrder = {
+  orderId?: string;
   symbol: string;
   side: "buy" | "sell";
   orderType: string;
@@ -23,13 +24,12 @@ export type FuturesSnapshot = {
   receivedAt: number;
 };
 
-export async function signFuturesRead(secret: string, resource: Resource) {
+export async function signFuturesRequest(secret: string, resource: Resource | "sendorder" | "cancelorder" | "orders/status", body = "") {
   const key = await crypto.subtle.importKey(
     "raw", Uint8Array.from(atob(secret), (c) => c.charCodeAt(0)),
     { name: "HMAC", hash: "SHA-512" }, false, ["sign"],
   );
-  // GET requests here have no query string or optional nonce.
-  const path = new TextEncoder().encode("/api/v3/" + resource);
+  const path = new TextEncoder().encode(body + "/api/v3/" + resource);
   const digest = await crypto.subtle.digest("SHA-256", path);
   const signature = await crypto.subtle.sign("HMAC", key, digest);
   return btoa(String.fromCharCode(...new Uint8Array(signature)));
@@ -69,18 +69,20 @@ export function parseFuturesSnapshot(positions: unknown, orders: unknown): Futur
           !validAmount(unfilledSize) || typeof reduceOnly !== "boolean") {
         throw new Error("Kraken 挂单数据异常");
       }
-      return { symbol, side, orderType, filledSize, unfilledSize, reduceOnly };
+      const id = record(item).order_id;
+      return { symbol, side, orderType, filledSize, unfilledSize, reduceOnly,
+        ...(typeof id === "string" ? { orderId: id } : {}) };
     }),
   };
 }
 
-async function readResource(credentials: Credentials, resource: Resource) {
-  const authent = await signFuturesRead(credentials.secret, resource);
+export async function readResource(credentials: Credentials, resource: Resource) {
+  const authent = await signFuturesRequest(credentials.secret, resource);
   const read = credentials.reader ?? fetch;
   const response = await read("https://futures.kraken.com/derivatives/api/v3/" + resource, {
     method: "GET",
     headers: { APIKey: credentials.apiKey, Authent: authent },
-    redirect: "error",
+    redirect: "manual",
     cache: "no-store",
     signal: AbortSignal.timeout(10000),
   });

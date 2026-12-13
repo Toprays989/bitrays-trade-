@@ -1,11 +1,35 @@
 import {
   index,
   integer,
+  primaryKey,
   real,
   sqliteTable,
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+
+export const krakenPaperLedgers = sqliteTable("kraken_paper_ledgers", {
+  ownerEmail: text("owner_email").primaryKey().notNull(),
+  version: integer("version").notNull(),
+  stateJson: text("state_json").notNull(),
+});
+
+export const krakenOrderRequests = sqliteTable("kraken_order_requests", {
+  ownerEmail: text("owner_email").notNull(),
+  accountKey: text("account_key").notNull(),
+  clientId: text("client_id").notNull(),
+  symbol: text("symbol").notNull(),
+  intentJson: text("intent_json").notNull(),
+  status: text("status").notNull(),
+  exchangeId: text("exchange_id"),
+  filled: real("filled").notNull().default(0),
+  updatedAt: integer("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.ownerEmail, table.accountKey, table.clientId] }),
+  uniqueIndex("kraken_unresolved_symbol").on(table.ownerEmail, table.accountKey, table.symbol)
+    .where(sql`${table.status} = 'SENDING'`),
+]);
 
 export const contractSymbols = sqliteTable(
   "contract_symbols",

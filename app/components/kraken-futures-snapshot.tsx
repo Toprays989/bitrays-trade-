@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { KrakenOrderControls } from "./kraken-order-controls";
 import type { FlexWallet, FuturesSnapshot } from "../../lib/kraken-futures";
 
 export function KrakenWallet() {
@@ -92,6 +93,7 @@ export function KrakenFuturesSnapshot() {
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
+      {snapshot && <KrakenOrderControls />}
       {snapshot && (
         <div className="data-table">
           <p>接收时间 {new Date(snapshot.receivedAt).toLocaleString()} · 持仓 {snapshot.positions.length} · 挂单 {snapshot.orders.length}</p>

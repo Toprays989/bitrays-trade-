@@ -26,18 +26,23 @@ export type PaperFill = {
   quantity: number;
   side: "buy" | "sell";
   realized: number;
+  fee: number;
 };
 export type Ledger = {
+  rebound?: { pair: string; samples: [number, number][]; openedAt?: number };
   position: PaperPosition | null;
   pending: PaperRequest | null;
   balance: number;
   fills: PaperFill[];
   processed: string[];
+  feeBps: number;
+  fees: number;
 };
 export type Book = { bid: number; ask: number };
 
-export function newLedger(): Ledger {
-  return { position: null, pending: null, balance: 10000, fills: [], processed: [] };
+export function newLedger(feeBps = 0): Ledger {
+  if (!Number.isFinite(feeBps) || feeBps < 0 || feeBps > 100) throw new Error("模拟费率超出范围");
+  return { position: null, pending: null, balance: 10000, fills: [], processed: [], feeBps, fees: 0 };
 }
 
 function positive(value: number) {
@@ -56,6 +61,9 @@ function rounded(value: number) {
 
 export function orderFields(position: PaperPosition | null, request: PaperRequest) {
   const { action, direction, quantity, limit } = request;
+  if (!["open", "add", "reduce", "close"].includes(action) || !["long", "short"].includes(direction)) {
+    throw new Error("无效的订单方向或操作");
+  }
   const reduceOnly = action === "reduce" || action === "close";
   if (!["BTC/USD", "ETH/USD"].includes(request.symbol) || (position && position.symbol !== request.symbol)) {
     throw new Error("模拟合约不匹配");
@@ -95,7 +103,7 @@ export function submitPaper(state: Ledger, request: PaperRequest, book: Book): L
       throw new Error("止盈价方向错误");
     }
     const used = previous ? previous.quantity * previous.average : 0;
-    if (used + quantity * reference > state.balance) throw new Error("模拟可用资金不足");
+    if (used + quantity * reference * (1 + state.feeBps / 10000) > state.balance) throw new Error("模拟可用资金不足");
   }
   const processed = [...state.processed, id];
   if (resting) return { ...state, processed, pending: request };
@@ -109,8 +117,10 @@ export function submitPaper(state: Ledger, request: PaperRequest, book: Book): L
     const cost = previous ? previous.quantity * previous.average : 0;
     position = { symbol: request.symbol, direction, quantity: total, average: (cost + quantity * price) / total, stop, target };
   }
-  const fill = { id, symbol: request.symbol, action, price, quantity, side, realized };
-  return { position, pending: null, processed, balance: rounded(state.balance + realized), fills: [fill, ...state.fills] };
+  const fee = rounded(quantity * price * state.feeBps / 10000);
+  const fill = { id, symbol: request.symbol, action, price, quantity, side, realized, fee };
+  return { ...state, position, pending: null, processed, balance: rounded(state.balance + realized - fee),
+    fees: rounded(state.fees + fee), fills: [fill, ...state.fills] };
 }
 
 export function evaluateBook(state: Ledger, book: Book): Ledger {
@@ -129,6 +139,8 @@ export function evaluateBook(state: Ledger, book: Book): Ledger {
   }
   const pending = state.pending;
   if (!pending) return state;
+  const { side } = orderFields(p, pending);
+  if (pending.limit !== undefined && (side === "buy" ? book.ask > pending.limit : book.bid < pending.limit)) return state;
   const processed = state.processed.filter((id) => id !== pending.id);
   return submitPaper({ ...state, processed, pending: null }, pending, book);
 }
