@@ -6,7 +6,7 @@ export type TradingAccountForm = {
   accountType: "MAIN" | "STRATEGY";
   operatorName: string;
   note: string;
-  exchange: "BINANCE_USDM" | "BINANCE_SPOT";
+  exchange: "BINANCE_USDM" | "BINANCE_SPOT" | "KRAKEN_FUTURES";
   apiKey: string;
   secretKey: string;
 };
@@ -51,7 +51,7 @@ export function AddTradingAccountDialog({
         <div className="config-title add-account-title">
           <div>
             <h2 id="add-account-title">新增账户</h2>
-            <p>先配置账户基础信息，再按需录入该账户的 Binance AppKey</p>
+            <p>先配置账户基础信息，再按需录入该账户的 AppKey</p>
           </div>
           <button aria-label="关闭" onClick={onClose}>
             ×
@@ -86,8 +86,10 @@ export function AddTradingAccountDialog({
               <span>
                 <i>*</i> 交易所
               </span>
-              <select disabled>
-                <option>Binance</option>
+              <select value={form.exchange === "KRAKEN_FUTURES" ? "KRAKEN_FUTURES" : "BINANCE_USDM"}
+                onChange={event => onChange({ ...form, exchange: event.target.value as TradingAccountForm["exchange"], apiKey: "", secretKey: "" })}>
+                <option value="BINANCE_USDM">Binance</option>
+                <option value="KRAKEN_FUTURES">Kraken Pro</option>
               </select>
             </label>
             <label>
@@ -110,10 +112,11 @@ export function AddTradingAccountDialog({
             <label>
               <span><i>*</i> 凭证类型</span>
               <select value={form.exchange} onChange={(event) => update("exchange", event.target.value as TradingAccountForm["exchange"]) }>
+                {form.exchange === "KRAKEN_FUTURES" ? <option value="KRAKEN_FUTURES">Kraken 合约 Flex</option> : <>
                 <option value="BINANCE_USDM">Binance 合约 USDM</option>
-                <option value="BINANCE_SPOT">Binance 现货 Spot</option>
+                <option value="BINANCE_SPOT">Binance 现货 Spot</option></>}
               </select>
-              <small>新账号保存时将按此类型校验 API 权限。</small>
+              <small>{form.exchange === "KRAKEN_FUTURES" ? "保存后在配置密钥中导入托管凭据，再点击校验密钥。" : "保存后请校验 API 权限。"}</small>
             </label>
             <label>
               <span>
@@ -209,7 +212,7 @@ export function AddTradingAccountDialog({
                 <td>
                   <input
                     aria-label="API Key"
-                    type="password"
+                    type="password" disabled={form.exchange === "KRAKEN_FUTURES" && (typeof window === "undefined" || window.location.protocol !== "https:")}
                     autoComplete="off"
                     value={form.apiKey}
                     onChange={(event) =>
@@ -221,7 +224,7 @@ export function AddTradingAccountDialog({
                 <td>
                   <input
                     aria-label="API Secret"
-                    type="password"
+                    type="password" disabled={form.exchange === "KRAKEN_FUTURES" && (typeof window === "undefined" || window.location.protocol !== "https:")}
                     autoComplete="new-password"
                     value={form.secretKey}
                     onChange={(event) =>

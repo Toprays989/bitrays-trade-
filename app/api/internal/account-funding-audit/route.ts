@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { exchangeCredentials } from "../../../../db/schema";
 import { refreshLiveCredentialBalances } from "../../../../lib/account-balance-sync";
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
         and(
           eq(exchangeCredentials.environment, "LIVE"),
           eq(exchangeCredentials.connectionStatus, "VERIFIED"),
-          eq(exchangeCredentials.liveTradingEnabled, true),
+          or(eq(exchangeCredentials.liveTradingEnabled, true), eq(exchangeCredentials.exchange, "KRAKEN_FUTURES")),
         ),
       );
     phase = "refresh-balances";

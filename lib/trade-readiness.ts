@@ -14,6 +14,7 @@ type AccountReadinessInput = {
 };
 
 type CredentialReadinessInput = {
+  exchange?: string;
   connectionStatus: "UNVERIFIED" | "VERIFIED" | "FAILED";
   liveTradingEnabled: boolean;
   positionMode?: "ONE_WAY" | "HEDGE" | null;
@@ -42,10 +43,11 @@ export function getTradeReadiness(account: AccountReadinessInput, credential: Cr
   ];
   const liveBlockers = [
     ...commonBlockers,
-    ...(!credential ? ["未配置 Binance API Key"] : []),
-    ...(credentialState === "UNVERIFIED" ? ["Binance API Key 尚未校验"] : []),
-    ...(credentialState === "FAILED" ? [credential?.lastError || "Binance API Key 校验失败"] : []),
-    ...(credential?.connectionStatus === "VERIFIED" && !credential.positionMode ? ["Binance 持仓模式尚未同步，请重新校验账户"] : []),
+    ...(credential?.exchange === "KRAKEN_FUTURES" ? ["Kraken 仅完成查询授权"] : []),
+    ...(!credential ? ["未配置 API Key"] : []),
+    ...(credentialState === "UNVERIFIED" ? ["API Key 尚未校验"] : []),
+    ...(credentialState === "FAILED" ? [credential?.lastError || "API Key 校验失败"] : []),
+    ...(credential?.connectionStatus === "VERIFIED" && !credential.positionMode && credential.exchange !== "KRAKEN_FUTURES" ? ["Binance 持仓模式尚未同步，请重新校验账户"] : []),
     ...(!credential?.liveTradingEnabled ? ["账户实盘授权未启用"] : []),
     ...(!serverLiveTradingAllowed ? ["服务器实盘总开关未启用"] : []),
   ];

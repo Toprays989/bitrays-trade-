@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
+import { isExchange } from "../../../../lib/account-exchange";
 import { getDb } from "../../../../db";
 import { exchangeCredentials, liveOrderEvents, livePositionReductions, livePositions, strategies, tradingAccounts } from "../../../../db/schema";
 import { accountFundingSnapshot } from "../../../../lib/account-funding-snapshot";
@@ -61,7 +62,7 @@ export async function GET(request: Request) {
     const openPositions = positions.filter((item) => item.accountId === account.accountId && item.status === "OPEN");
     const pendingOrders = orders.filter((item) => item.accountId === account.accountId && !item.testOnly && ["PENDING", "EXECUTION_UNKNOWN"].includes(item.status));
     const credential = credentials.find((item) => item.accountId === account.accountId);
-    const funding = credential ? accountFundingSnapshot(credential) : null;
+    const funding = credential && credential.exchange !== "KRAKEN_FUTURES" ? accountFundingSnapshot(credential) : null;
     const marginUsed = funding?.positionInitialMarginUsdt ?? openPositions.reduce((sum, item) => sum + item.quantity * item.markPrice / Math.max(item.leverage, 1), 0);
     const reservedMargin = funding?.openOrderInitialMarginUsdt ?? 0;
     const committedMargin = marginUsed + reservedMargin;
@@ -92,7 +93,9 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const user = await requirePermission(request, "sys:account:manage");
   if (isResponse(user)) return user;
-  const body = await request.json() as { accountId?: string; name?: string; accountType?: "MAIN" | "STRATEGY"; operatorName?: string; note?: string };
+  const body = await request.json() as { exchange?: unknown; accountId?: string; name?: string; accountType?: "MAIN" | "STRATEGY"; operatorName?: string; note?: string };
+  const exchange = body.exchange ?? "BINANCE_USDM";
+  if (!isExchange(exchange)) return Response.json({ error: "未知交易所" }, { status: 400 });
   const accountId = body.accountId?.trim().toLowerCase() ?? "";
   const name = body.name?.trim() ?? "";
   const accountType = body.accountType === "MAIN" ? "MAIN" : "STRATEGY";
@@ -101,7 +104,7 @@ export async function POST(request: Request) {
   if (validation) return Response.json({ error: validation }, { status: 400 });
   const now = new Date();
   try {
-    const [account] = await getDb().insert(tradingAccounts).values({ ownerEmail: user.email, accountId, name, accountType, executionMode: "LIVE", operatorName: body.operatorName?.trim() || "管理员", note: body.note?.trim() || null, createdAt: now, updatedAt: now }).returning();
+    const [account] = await getDb().insert(tradingAccounts).values({ ownerEmail: user.email, accountId, name, exchange, accountType, executionMode: "LIVE", operatorName: body.operatorName?.trim() || "管理员", note: body.note?.trim() || null, createdAt: now, updatedAt: now }).returning();
     await writeAudit(user, "CREATE_TRADING_ACCOUNT", "trading_account", accountId, { name, accountType });
     return Response.json({ account }, { status: 201 });
   } catch {
@@ -126,7 +129,7 @@ export async function PUT(request: Request) {
     if (body.confirmation !== `LIVE ${current.accountId}`) return Response.json({ error: `请输入 LIVE ${current.accountId} 确认` }, { status: 400 });
     const [credential] = await db.select().from(exchangeCredentials).where(and(eq(exchangeCredentials.ownerEmail, user.email), eq(exchangeCredentials.accountId, current.accountId))).limit(1);
     const readiness = getTradeReadiness({ ...current, isActive: true }, credential, serverLiveTradingAllowed);
-    if (!readiness.liveReady) return Response.json({ error: `该账户尚未达到实盘就绪条件：${readiness.blockers.join("；")}`, code: "ACCOUNT_NOT_LIVE_READY", readiness }, { status: 409 });
+    if (credential?.exchange === "KRAKEN_FUTURES" ? readiness.credentialState !== "HEALTHY" || credential.liveTradingEnabled : !readiness.liveReady) return Response.json({ error: `该账户尚未达到实盘就绪条件：${readiness.blockers.join("；")}`, code: "ACCOUNT_NOT_LIVE_READY", readiness }, { status: 409 });
   }
   const [openPositions, pendingOrders, runningStrategies] = await Promise.all([
     db.select().from(livePositions).where(and(eq(livePositions.ownerEmail, user.email), eq(livePositions.accountId, current.accountId), eq(livePositions.status, "OPEN"))),

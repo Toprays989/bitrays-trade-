@@ -127,6 +127,7 @@ export function parseFlexWallet(value: unknown) {
     available: amount("availableMargin"),
     marginEquity: amount("marginEquity"),
     futuresPnl: amount("futuresPnl"),
+    positionMargin: amount("initialMargin"),
     initialMargin: amount("initialMarginWithOrders"),
     receivedAt: Date.now(),
   };
@@ -136,4 +137,18 @@ export type FlexWallet = ReturnType<typeof parseFlexWallet>;
 
 export async function readFlexWallet(credentials: Credentials) {
   return parseFlexWallet(await readResource(credentials, "accounts"));
+}
+
+export function flexBalance(wallet: FlexWallet) {
+  return {
+    flexUsd: wallet.usd,
+    flexUsdt: wallet.usdt,
+    cashUsdt: wallet.cashUsdt,
+    totalWalletBalance: wallet.balance,
+    totalUnrealizedProfit: wallet.futuresPnl,
+    totalMarginBalance: wallet.marginEquity,
+    totalPositionInitialMargin: wallet.positionMargin,
+    totalOpenOrderInitialMargin: Math.max(0, wallet.initialMargin - wallet.positionMargin),
+    availableBalance: wallet.available,
+  };
 }

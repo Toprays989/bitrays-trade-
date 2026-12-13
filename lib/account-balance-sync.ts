@@ -1,4 +1,5 @@
-import { eq } from "drizzle-orm";
+import { krakenBalance } from "./kraken-account";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "../db";
 import { exchangeCredentials } from "../db/schema";
 import { getBinanceLiveAccountBalance } from "./binance-usdm-live";
@@ -22,7 +23,7 @@ export type LiveCredentialBalanceRefreshBatch = {
   }>;
 };
 
-async function executeLiveCredentialBalanceRefresh(credential: CredentialRow) {
+async function binanceBalance(credential: CredentialRow) {
   const [apiKey, secretKey] = await Promise.all([
     decryptCredential(
       credential.apiKeyCiphertext,
@@ -43,10 +44,16 @@ async function executeLiveCredentialBalanceRefresh(credential: CredentialRow) {
       ),
     ),
   ]);
-  const result = await getBinanceLiveAccountBalance({
+  return getBinanceLiveAccountBalance({
     apiKey,
     secretKey,
   });
+}
+
+async function executeLiveCredentialBalanceRefresh(credential: CredentialRow) {
+  const result = credential.exchange === "KRAKEN_FUTURES"
+    ? await krakenBalance(credential)
+    : await binanceBalance(credential);
   if (
     !Number.isFinite(result.totalWalletBalance) ||
     !Number.isFinite(result.totalUnrealizedProfit) ||
@@ -55,11 +62,12 @@ async function executeLiveCredentialBalanceRefresh(credential: CredentialRow) {
     !Number.isFinite(result.totalOpenOrderInitialMargin) ||
     !Number.isFinite(result.availableBalance)
   )
-    throw new Error("Binance 返回的账户余额无效");
+    throw new Error("交易所返回的账户余额无效");
   const syncedAt = new Date();
   await getDb()
     .update(exchangeCredentials)
     .set({
+      ...("flexUsd" in result ? result : {}),
       totalWalletBalance: result.totalWalletBalance,
       totalUnrealizedProfit: result.totalUnrealizedProfit,
       totalMarginBalance: result.totalMarginBalance,
@@ -69,7 +77,7 @@ async function executeLiveCredentialBalanceRefresh(credential: CredentialRow) {
       balanceSyncedAt: syncedAt,
       updatedAt: syncedAt,
     })
-    .where(eq(exchangeCredentials.id, credential.id));
+    .where(and(eq(exchangeCredentials.id, credential.id), eq(exchangeCredentials.apiKeyIv, credential.apiKeyIv), eq(exchangeCredentials.connectionStatus, "VERIFIED")));
   return {
     totalWalletBalance: result.totalWalletBalance,
     totalUnrealizedProfit: result.totalUnrealizedProfit,

@@ -67,7 +67,7 @@ function stablePositionCompare(
 }
 
 type PositionsViewProps = {
-  showKraken: boolean;
+  krakenAccounts: string[];
   livePositions: LivePosition[];
   positionsLoaded: boolean;
   strategyNames: Record<number, string>;
@@ -237,7 +237,7 @@ function entryProbeLabel(probe: PositionMicrostructureView["entryProbe"]) {
 }
 
 export function PositionsView({
-  showKraken,
+  krakenAccounts,
   livePositions,
   positionsLoaded,
   strategyNames,
@@ -343,7 +343,8 @@ export function PositionsView({
 
   return (
       <div className="work-page">
-        {showKraken && <KrakenFuturesSnapshot />}
+        {krakenAccounts.filter(id => portfolioAccountFilter === "ALL" || portfolioAccountFilter === id)
+          .map(id => <KrakenFuturesSnapshot key={id} accountId={id} />)}
         <section className="panel control-panel live-position-panel">
           <div className="panel-head">
             <div>

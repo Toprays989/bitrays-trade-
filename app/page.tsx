@@ -166,7 +166,6 @@ import {
 import { OrdersView } from "./components/orders-view";
 import { PositionsView } from "./components/positions-view";
 import { AccountDirectoryRow } from "./components/account-directory-row";
-import { KrakenWallet } from "./components/kraken-futures-snapshot";
 import { KrakenOrderControls } from "./components/kraken-order-controls";
 import {
   CredentialActionDialog,
@@ -505,7 +504,7 @@ function WorkspacePage({
     accountType: "STRATEGY" as "MAIN" | "STRATEGY",
     operatorName: "管理员",
     note: "",
-    exchange: "BINANCE_USDM" as "BINANCE_USDM" | "BINANCE_SPOT",
+    exchange: "BINANCE_USDM" as "BINANCE_USDM" | "BINANCE_SPOT" | "KRAKEN_FUTURES",
     apiKey: "",
     secretKey: "",
   });
@@ -524,7 +523,7 @@ function WorkspacePage({
   const [credentialBusy, setCredentialBusy] = useState("");
   const [credentialForm, setCredentialForm] = useState({
     accountId: "bys-main",
-    exchange: "BINANCE_USDM" as "BINANCE_USDM" | "BINANCE_SPOT",
+    exchange: "BINANCE_USDM" as "BINANCE_USDM" | "BINANCE_SPOT" | "KRAKEN_FUTURES",
     label: "Binance 账户密钥",
     apiKey: "",
     secretKey: "",
@@ -2722,10 +2721,10 @@ function WorkspacePage({
     }
   }
 
-  async function saveExchangeCredential() {
+  async function saveExchangeCredential(useHosted = false) {
     setCredentialBusy("SAVE");
     try {
-      const payload = { ...credentialForm };
+      const payload = { ...credentialForm, useHosted };
       const response = await fetch("/api/control/exchange-credentials", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2767,6 +2766,8 @@ function WorkspacePage({
       if (!response.ok) throw new Error(result.error ?? "实盘账户校验失败");
       await Promise.all([loadTradingAccounts(), loadExchangeCredentials()]);
       setToast(
+        credential.exchange === "KRAKEN_FUTURES" ?
+          "Kraken 查询权限校验通过，可用保证金 " + result.availableBalance + " USD" :
         `校验完成：${result.hedgeMode ? "双向持仓" : "单向持仓"}，保证金权益 ${result.totalMarginBalance ?? "--"} USDT，可再开仓 ${result.availableBalance ?? "--"} USDT`,
       );
     } catch (error) {
@@ -2849,7 +2850,11 @@ function WorkspacePage({
       const response = await fetch("/api/control/accounts", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(tradingAccountForm),
+        body: JSON.stringify({
+          accountId: tradingAccountForm.accountId, name: tradingAccountForm.name,
+          accountType: tradingAccountForm.accountType, exchange: tradingAccountForm.exchange,
+          operatorName: tradingAccountForm.operatorName, note: tradingAccountForm.note,
+        }),
       });
       const result = (await readJsonResponse(response)) as { error?: string };
       if (!response.ok) throw new Error(result.error ?? "子账号创建失败");
@@ -4183,7 +4188,6 @@ function WorkspacePage({
 
   const localKraken = typeof window !== "undefined" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
-  const readKraken = localKraken || (typeof window !== "undefined" && window.location.protocol === "https:");
   if (active === "manual")
     return (
       <>
@@ -4903,7 +4907,7 @@ function WorkspacePage({
                 </div>
               ))}
               <p>
-                {selectedTradingAccount?.executionMode === "LIVE"
+                {selectedExchangeCredential?.exchange === "KRAKEN_FUTURES" ? "Kraken 当前为只读账户，不能提交订单。" : selectedTradingAccount?.executionMode === "LIVE"
                   ? "当前为实盘：提交后核对订单摘要，点击确认即可立即发送至 Binance。"
                   : "该账户尚未启用实盘，系统会阻止提交订单。"}
               </p>
@@ -10659,7 +10663,10 @@ function WorkspacePage({
   if (active === "position")
     return (
       <PositionsView
-        showKraken={executionEnvironment === "LIVE" && readKraken}
+        krakenAccounts={executionEnvironment === "LIVE" ? exchangeCredentials.filter(c =>
+          c.exchange === "KRAKEN_FUTURES" && c.connectionStatus === "VERIFIED" &&
+          tradingAccounts.some(a => a.accountId === c.accountId && a.isActive)
+        ).map(c => c.accountId) : []}
         livePositions={livePositions}
         positionsLoaded={positionsLoaded}
         strategyNames={Object.fromEntries(
@@ -10778,7 +10785,6 @@ function WorkspacePage({
   if (active === "accounts")
     return (
       <div className="work-page">
-        {readKraken && executionEnvironment === "LIVE" && <KrakenWallet />}
         <section className="panel control-panel account-directory">
           <div className="panel-head">
             <div>
@@ -10879,7 +10885,8 @@ function WorkspacePage({
                           setCredentialForm((current) => ({
                             ...current,
                             accountId,
-                            exchange: "BINANCE_USDM",
+                            exchange: credential?.exchange ?? account.exchange ?? "BINANCE_USDM",
+                            label: credential?.label ?? (account.name + " AppKey").slice(0, 40),
                             apiKey: "",
                             secretKey: "",
                           }));
@@ -10964,7 +10971,7 @@ function WorkspacePage({
           saving={credentialBusy === "SAVE"}
           onChange={setCredentialForm}
           onClose={() => setCredentialModalOpen(false)}
-          onSave={() => void saveExchangeCredential()}
+          onSave={hosted => void saveExchangeCredential(hosted)}
         />
         <CredentialActionDialog
           target={credentialAction}

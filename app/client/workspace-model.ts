@@ -641,6 +641,7 @@ export type TradeReadiness = {
   lastCheckedAt?: string | number | null;
 };
 export type TradingAccount = {
+  exchange?: ExchangeCredential["exchange"] | null;
   id: number;
   accountId: string;
   name: string;
@@ -694,9 +695,12 @@ export type TradingAccount = {
   };
 };
 export type ExchangeCredential = {
+  flexUsd?: number | null;
+  flexUsdt?: number | null;
+  cashUsdt?: number | null;
   id: number;
   accountId: string;
-  exchange: "BINANCE_USDM" | "BINANCE_SPOT";
+  exchange: "BINANCE_USDM" | "BINANCE_SPOT" | "KRAKEN_FUTURES";
   label: string;
   apiKeyMask: string;
   secretConfigured: boolean;

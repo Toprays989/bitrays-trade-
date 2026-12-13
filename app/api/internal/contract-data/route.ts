@@ -36,6 +36,7 @@ export async function POST(request: Request) {
       .select()
       .from(exchangeCredentials)
       .where(and(
+        eq(exchangeCredentials.exchange, "BINANCE_USDM"),
         eq(exchangeCredentials.connectionStatus, "VERIFIED"),
         eq(exchangeCredentials.liveTradingEnabled, true),
       ))

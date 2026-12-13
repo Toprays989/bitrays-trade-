@@ -1114,6 +1114,7 @@ export const tradingAccounts = sqliteTable(
     ownerEmail: text("owner_email").notNull(),
     accountId: text("account_id").notNull(),
     name: text("name").notNull(),
+    exchange: text("exchange", { enum: ["BINANCE_USDM", "BINANCE_SPOT", "KRAKEN_FUTURES"] }),
     accountType: text("account_type", { enum: ["MAIN", "STRATEGY"] })
       .notNull()
       .default("STRATEGY"),
@@ -1157,7 +1158,7 @@ export const exchangeCredentials = sqliteTable(
     id: integer("id").primaryKey({ autoIncrement: true }),
     ownerEmail: text("owner_email").notNull(),
     accountId: text("account_id").notNull(),
-    exchange: text("exchange", { enum: ["BINANCE_USDM", "BINANCE_SPOT"] })
+    exchange: text("exchange", { enum: ["BINANCE_USDM", "BINANCE_SPOT", "KRAKEN_FUTURES"] })
       .notNull()
       .default("BINANCE_USDM"),
     environment: text("environment", { enum: ["LIVE"] })
@@ -1187,6 +1188,9 @@ export const exchangeCredentials = sqliteTable(
       .default("UNVERIFIED"),
     lastVerifiedAt: integer("last_verified_at", { mode: "timestamp_ms" }),
     lastError: text("last_error"),
+    flexUsd: real("flex_usd"),
+    flexUsdt: real("flex_usdt"),
+    cashUsdt: real("cash_usdt"),
     totalWalletBalance: real("total_wallet_balance"),
     totalUnrealizedProfit: real("total_unrealized_profit"),
     totalMarginBalance: real("total_margin_balance"),

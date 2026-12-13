@@ -1159,6 +1159,7 @@ async function reconcileFullAccountPositionsEveryFourHours(now: Date) {
     .from(exchangeCredentials)
     .where(and(
       eq(exchangeCredentials.environment, "LIVE"),
+      eq(exchangeCredentials.exchange, "BINANCE_USDM"),
       eq(exchangeCredentials.connectionStatus, "VERIFIED"),
     ));
   const result = {
@@ -3656,7 +3657,7 @@ async function reconcilePrivateOrderStreamEvents() {
   const credentials = await db
     .select()
     .from(exchangeCredentials)
-    .where(eq(exchangeCredentials.connectionStatus, "VERIFIED"));
+    .where(and(eq(exchangeCredentials.exchange, "BINANCE_USDM"), eq(exchangeCredentials.connectionStatus, "VERIFIED")));
   let accounts = 0;
   let events = 0;
   let updated = 0;

@@ -27,6 +27,7 @@ type AccountDirectoryRowProps = {
 function credentialStatus(credential?: ExchangeCredential) {
   if (!credential) return "未配置";
   if (credentialVerifiedRecently(credential)) {
+    if (credential.exchange === "KRAKEN_FUTURES") return "已校验 · 读取权限";
     return `已校验 · ${credential.positionMode === "HEDGE" ? "双向" : "单向"} · ${credential.liveTradingEnabled ? "实盘授权已启用" : "实盘授权未启用"}`;
   }
   if (credential.connectionStatus === "FAILED") return "校验失败";
@@ -57,7 +58,8 @@ export function AccountDirectoryRow({
   onToggleAvailability,
   onDelete,
 }: AccountDirectoryRowProps) {
-  const funding = credential ? accountFundingSnapshot(credential) : null;
+  const kraken = (credential?.exchange ?? account.exchange) === "KRAKEN_FUTURES";
+  const funding = credential && !kraken ? accountFundingSnapshot(credential) : null;
   const hasLiveBalance = Boolean(funding?.complete);
   const isMainAccount = account.accountType === "MAIN";
 
@@ -71,7 +73,7 @@ export function AccountDirectoryRow({
         </span>
       </td>
       <td>
-        Binance<small>{credential?.exchange === "BINANCE_SPOT" ? "现货 Spot" : "USDⓈ-M 合约"}</small>
+        {kraken ? <>Kraken Pro<small>合约 Flex</small></> : <>Binance<small>{credential?.exchange === "BINANCE_SPOT" ? "现货 Spot" : "USDⓈ-M 合约"}</small></>}
       </td>
       <td>
         <input
@@ -102,6 +104,13 @@ export function AccountDirectoryRow({
         )}
       </td>
       <td>
+        {kraken ? (credential?.totalMarginBalance != null && credential.availableBalance != null ?
+          <>权益 {formatBalance(credential.totalMarginBalance)} USD
+            <small>Flex USD {credential.flexUsd ?? "未返回"} · USDT {credential.flexUsdt ?? "未返回"}</small>
+            <small>Cash USDT {credential.cashUsdt ?? "未返回"}</small>
+            <small>可用保证金 {formatBalance(credential.availableBalance)} USD</small>
+            <small>{credential.balanceSyncedAt && new Date(credential.balanceSyncedAt).toLocaleString()}</small>
+          </> : "校验密钥后显示 USD 余额") : <>
         {hasLiveBalance
           ? `权益 ${formatBalance(funding!.marginEquityUsdt!)} USDT`
           : "--"}
@@ -117,19 +126,21 @@ export function AccountDirectoryRow({
         {hasLiveBalance ? <small>
           未实现 {formatBalance(funding!.unrealizedPnlUsdt!)} · 持仓占用 {formatBalance(funding!.positionInitialMarginUsdt!)} · 挂单占用 {formatBalance(funding!.openOrderInitialMarginUsdt!)}
         </small> : null}
+        </>}
       </td>
       <td>
         {credential ? (
           <>
             <span className="mono">{credential.apiKeyMask}</span>
             <small>{credentialStatus(credential)}</small>
+            {kraken && credential.lastError && <small>{credential.lastError}</small>}
           </>
         ) : (
           <span className="muted">未配置</span>
         )}
       </td>
       <td>
-        {isMainAccount ? (
+        {kraken ? <span className="source-tag protect">只读</span> : isMainAccount ? (
           <span className="source-tag protect">不下单</span>
         ) : (
           <div className="account-live-control">
@@ -176,7 +187,7 @@ export function AccountDirectoryRow({
           >
             {credentialBusy ? "校验中…" : "校验密钥"}
           </button>
-          {credential && !isMainAccount && (
+          {credential && !kraken && !isMainAccount && (
             <button
               className="text-action"
               disabled={
@@ -189,7 +200,7 @@ export function AccountDirectoryRow({
               {credential.liveTradingEnabled ? "关闭实盘授权" : "启用实盘授权"}
             </button>
           )}
-          {credential && (
+          {credential && !kraken && (
             <button
               className="text-action"
               disabled={credentialBusy || !canManageExchange}

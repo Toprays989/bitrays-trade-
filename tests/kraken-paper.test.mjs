@@ -9,7 +9,7 @@ const buy = { id: "first", symbol: "BTC/USD", direction: "long", action: "open",
 
 test("Flex preserves negative PnL, ignores unrelated accounts and rejects missing data", () => {
   const flex = { balanceValue: 100, portfolioValue: 98, availableMargin: 42,
-    marginEquity: 90, futuresPnl: -2, initialMarginWithOrders: 48 };
+    marginEquity: 90, futuresPnl: -2, initialMargin: 0, initialMarginWithOrders: 48 };
   const response = { result: "success", accounts: { flex, cash: { balanceValue: 500 } } };
   const wallet = parseFlexWallet(response);
   assert.equal(wallet.balance, 100);
@@ -70,7 +70,7 @@ test("limit order fills once, stop cancels an outstanding add and closes the sho
 
 test("Flex separates collateral quantities from USD margin and missing currencies", () => {
   const flex = { balanceValue: 100, portfolioValue: 100, availableMargin: 99,
-    marginEquity: 99, futuresPnl: 0, initialMarginWithOrders: 0,
+    marginEquity: 99, futuresPnl: 0, initialMargin: 0, initialMarginWithOrders: 0,
     currencies: { USD: { quantity: 10 } } };
   const read = () => parseFlexWallet({ result: "success", accounts: { flex, cash: { balances: { usdt: 24 } } } });
   assert.equal(read().cashUsdt, 24);

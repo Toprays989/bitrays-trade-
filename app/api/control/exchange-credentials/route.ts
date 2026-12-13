@@ -1,3 +1,6 @@
+import { getSession } from "../../../../lib/app-auth";
+import { hostedKeys, krakenBalance } from "../../../../lib/kraken-account";
+import { accountKeyContext, isExchange } from "../../../../lib/account-exchange";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import {
@@ -31,6 +34,9 @@ function publicCredential(row: typeof exchangeCredentials.$inferSelect) {
     connectionStatus: row.connectionStatus,
     lastVerifiedAt: row.lastVerifiedAt,
     lastError: row.lastError,
+    flexUsd: row.flexUsd,
+    flexUsdt: row.flexUsdt,
+    cashUsdt: row.cashUsdt,
     totalWalletBalance: row.totalWalletBalance,
     totalUnrealizedProfit: row.totalUnrealizedProfit,
     totalMarginBalance: row.totalMarginBalance,
@@ -62,23 +68,47 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const user = await requirePermission(request, "sys:exchange:manage");
   if (isResponse(user)) return user;
-  if (!isSecureCredentialRequest(request)) return Response.json({ error: "当前连接不是可信 HTTPS，禁止提交真实 API 密钥", code: "HTTPS_REQUIRED_FOR_CREDENTIALS" }, { status: 426 });
-  const body = await request.json() as { accountId?: string; label?: string; apiKey?: string; secretKey?: string; exchange?: "BINANCE_USDM" | "BINANCE_SPOT" };
+  const body = await request.json() as { accountId?: string; label?: string; apiKey?: string; secretKey?: string; exchange?: unknown; useHosted?: boolean };
+  const exchange = body.exchange ?? "BINANCE_USDM";
+  if (!isExchange(exchange)) return Response.json({ error: "不支持的交易所" }, { status: 400 });
+  if (body.useHosted === true) {
+    if (exchange !== "KRAKEN_FUTURES" || user.role !== "ADMIN" || !await getSession(request, user.email) ||
+        body.apiKey || body.secretKey)
+      return Response.json({ error: "仅账户管理员可导入托管密钥" }, { status: 403 });
+    try {
+      Object.assign(body, await hostedKeys(user.email));
+    } catch {
+      return Response.json({ error: "该账户未配置托管密钥" }, { status: 409 });
+    }
+  } else if (exchange === "KRAKEN_FUTURES" ? new URL(request.url).protocol !== "https:" : !isSecureCredentialRequest(request)) {
+    return Response.json({ error: "请使用 HTTPS 提交密钥，或导入服务器托管凭据" }, { status: 426 });
+  }
   const validation = validate(body);
   if (validation) return Response.json({ error: validation }, { status: 400 });
   const db = getDb();
   const [account] = await db.select().from(tradingAccounts).where(and(eq(tradingAccounts.ownerEmail, user.email), eq(tradingAccounts.accountId, body.accountId!))).limit(1);
   if (!account || !account.isActive) return Response.json({ error: "站内账户不存在或已停用" }, { status: 404 });
+  if (body.useHosted) {
+    const [duplicate] = await db.select({ id: exchangeCredentials.id }).from(exchangeCredentials).where(and(
+      eq(exchangeCredentials.ownerEmail, user.email), eq(exchangeCredentials.exchange, "KRAKEN_FUTURES"),
+      eq(exchangeCredentials.apiKeyMask, maskKey(body.apiKey!.trim())),
+    )).limit(1);
+    if (duplicate) return Response.json({ error: "托管密钥已导入，请在原账户校验" }, { status: 409 });
+  }
+  if ((account.exchange === "KRAKEN_FUTURES") !== (exchange === "KRAKEN_FUTURES"))
+    return Response.json({ error: "交易所与站内账户不匹配，请新增对应交易所账户" }, { status: 409 });
   const apiKey = body.apiKey!.trim();
   const secretKey = body.secretKey!.trim();
   const [encryptedApiKey, encryptedSecret] = await Promise.all([
-    encryptCredential(apiKey, credentialContext(user.email, account.accountId, "api-key")),
-    encryptCredential(secretKey, credentialContext(user.email, account.accountId, "secret-key")),
+    encryptCredential(apiKey, accountKeyContext(user.email, account.accountId, "api-key", exchange)),
+    encryptCredential(secretKey, accountKeyContext(user.email, account.accountId, "secret-key", exchange)),
   ]);
   const now = new Date();
   const [existing] = await db.select().from(exchangeCredentials).where(and(eq(exchangeCredentials.ownerEmail, user.email), eq(exchangeCredentials.accountId, account.accountId))).limit(1);
-  const exchange = body.exchange === "BINANCE_SPOT" ? "BINANCE_SPOT" : "BINANCE_USDM";
-  const values = { ownerEmail: user.email, accountId: account.accountId, exchange, label: body.label!.trim(), apiKeyCiphertext: encryptedApiKey.ciphertext, apiKeyIv: encryptedApiKey.iv, secretKeyCiphertext: encryptedSecret.ciphertext, secretKeyIv: encryptedSecret.iv, apiKeyMask: maskKey(apiKey), allowedSymbolsJson: "[]", maxOrderNotionalUsdt: existing?.maxOrderNotionalUsdt ?? 20, maxDailyNotionalUsdt: existing?.maxDailyNotionalUsdt ?? 100, maxLeverage: existing?.maxLeverage ?? 5, liveTradingEnabled: false, connectionStatus: "UNVERIFIED" as const, lastVerifiedAt: null, lastError: null, totalWalletBalance: null, totalUnrealizedProfit: null, totalMarginBalance: null, totalPositionInitialMargin: null, totalOpenOrderInitialMargin: null, availableBalance: null, balanceSyncedAt: null, positionMode: null, updatedAt: now };
+  if (existing && (existing.exchange === "KRAKEN_FUTURES" || exchange === "KRAKEN_FUTURES") &&
+      (existing.exchange !== exchange || body.useHosted))
+    return Response.json({ error: "账户已绑定密钥，不能跨交易所替换或重复导入" }, { status: 409 });
+  const values = { ownerEmail: user.email, accountId: account.accountId, exchange, label: body.label!.trim(), apiKeyCiphertext: encryptedApiKey.ciphertext, apiKeyIv: encryptedApiKey.iv, secretKeyCiphertext: encryptedSecret.ciphertext, secretKeyIv: encryptedSecret.iv, apiKeyMask: maskKey(apiKey), allowedSymbolsJson: "[]", maxOrderNotionalUsdt: existing?.maxOrderNotionalUsdt ?? 20, maxDailyNotionalUsdt: existing?.maxDailyNotionalUsdt ?? 100, maxLeverage: existing?.maxLeverage ?? 5, liveTradingEnabled: false, connectionStatus: "UNVERIFIED" as const, lastVerifiedAt: null, lastError: null, flexUsd: null, flexUsdt: null, cashUsdt: null, totalWalletBalance: null, totalUnrealizedProfit: null, totalMarginBalance: null, totalPositionInitialMargin: null, totalOpenOrderInitialMargin: null, availableBalance: null, balanceSyncedAt: null, positionMode: null, updatedAt: now };
   const [saved] = existing
     ? await db.update(exchangeCredentials).set(values).where(eq(exchangeCredentials.id, existing.id)).returning()
     : await db.insert(exchangeCredentials).values({ ...values, createdAt: now }).returning();
@@ -94,6 +124,34 @@ export async function PATCH(request: Request) {
   const db = getDb();
   const [row] = await db.select().from(exchangeCredentials).where(and(eq(exchangeCredentials.id, body.id!), eq(exchangeCredentials.ownerEmail, user.email))).limit(1);
   if (!row) return Response.json({ error: "实盘账户密钥不存在" }, { status: 404 });
+  if (row.exchange === "KRAKEN_FUTURES" && body.action !== "DISABLE_LIVE") {
+    if (body.action !== "VERIFY")
+      return Response.json({ error: "Kraken 校验只确认读取权限，暂不能启用实盘或切换持仓模式" }, { status: 409 });
+    const match = and(eq(exchangeCredentials.id, row.id), eq(exchangeCredentials.apiKeyIv, row.apiKeyIv));
+    const now = new Date();
+    let balances;
+    try {
+      balances = await krakenBalance(row, true);
+    } catch {
+      const error = "Kraken 校验失败，请检查合约密钥、读取权限、服务器 IP 白名单及网络";
+      await db.update(exchangeCredentials).set({
+        connectionStatus: "FAILED", lastError: error, liveTradingEnabled: false,
+        flexUsd: null, flexUsdt: null, cashUsdt: null, totalWalletBalance: null, availableBalance: null, totalUnrealizedProfit: null,
+        totalMarginBalance: null, totalPositionInitialMargin: null, totalOpenOrderInitialMargin: null,
+        balanceSyncedAt: null, updatedAt: now,
+      }).where(match);
+      await writeAudit(user, "VERIFY_LIVE_EXCHANGE_CREDENTIAL", "exchange_credential", row.accountId, { exchange: row.exchange, verified: false });
+      return Response.json({ error, verified: false }, { status: 502 });
+    }
+    const updated = await db.update(exchangeCredentials).set({
+      ...balances, connectionStatus: "VERIFIED", lastError: null, lastVerifiedAt: now,
+      balanceSyncedAt: now, positionMode: null, liveTradingEnabled: false, updatedAt: now,
+    }).where(match).returning({ id: exchangeCredentials.id });
+    if (!updated.length) return Response.json({ error: "密钥已变更，请重新校验" }, { status: 409 });
+    await writeAudit(user, "VERIFY_LIVE_EXCHANGE_CREDENTIAL", "exchange_credential", row.accountId,
+      { exchange: row.exchange, verified: true, canTrade: false });
+    return Response.json({ verified: true, canTrade: false, currency: "USD", ...balances });
+  }
   if (body.action === "VERIFY") {
     try {
       const credentials = { apiKey: await decryptCredential(row.apiKeyCiphertext, row.apiKeyIv, credentialContext(user.email, row.accountId, "api-key")), secretKey: await decryptCredential(row.secretKeyCiphertext, row.secretKeyIv, credentialContext(user.email, row.accountId, "secret-key")) };
@@ -124,7 +182,7 @@ export async function PATCH(request: Request) {
       return Response.json({ verified: true, ...result });
     } catch (error) {
       const message = error instanceof BinanceLiveError || error instanceof BinanceSpotError ? error.message : "密钥解密或 Binance 校验失败";
-      await db.update(exchangeCredentials).set({ connectionStatus: "FAILED", liveTradingEnabled: false, lastError: message, totalWalletBalance: null, totalUnrealizedProfit: null, totalMarginBalance: null, totalPositionInitialMargin: null, totalOpenOrderInitialMargin: null, availableBalance: null, balanceSyncedAt: null, positionMode: null, updatedAt: new Date() }).where(eq(exchangeCredentials.id, row.id));
+      await db.update(exchangeCredentials).set({ connectionStatus: "FAILED", liveTradingEnabled: false, lastError: message, flexUsd: null, flexUsdt: null, cashUsdt: null, totalWalletBalance: null, totalUnrealizedProfit: null, totalMarginBalance: null, totalPositionInitialMargin: null, totalOpenOrderInitialMargin: null, availableBalance: null, balanceSyncedAt: null, positionMode: null, updatedAt: new Date() }).where(eq(exchangeCredentials.id, row.id));
       return Response.json({ error: message }, { status: error instanceof BinanceLiveError || error instanceof BinanceSpotError ? Math.min(Math.max(error.status, 400), 599) : 500 });
     }
   }

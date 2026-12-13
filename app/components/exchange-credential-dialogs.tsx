@@ -7,7 +7,7 @@ import type {
 
 export type ExchangeCredentialForm = {
   accountId: string;
-  exchange: "BINANCE_USDM" | "BINANCE_SPOT";
+  exchange: "BINANCE_USDM" | "BINANCE_SPOT" | "KRAKEN_FUTURES";
   label: string;
   apiKey: string;
   secretKey: string;
@@ -20,7 +20,7 @@ type CredentialEditorDialogProps = {
   saving: boolean;
   onChange: (form: ExchangeCredentialForm) => void;
   onClose: () => void;
-  onSave: () => void;
+  onSave: (useHosted?: boolean) => void;
 };
 
 export function CredentialEditorDialog({
@@ -44,7 +44,7 @@ export function CredentialEditorDialog({
       <div className="modal strategy-config-modal live-credential-modal">
         <div className="config-title">
           <div>
-            <h2 id="credential-modal-title">配置 Binance 实盘密钥</h2>
+            <h2 id="credential-modal-title">配置交易所密钥</h2>
             <p>
               保存后 API Key 只显示掩码，Secret
               永不回显；重新配置会自动关闭该账户实盘开关。
@@ -60,7 +60,7 @@ export function CredentialEditorDialog({
             <select
               value={form.accountId}
               onChange={(event) =>
-                onChange({ ...form, accountId: event.target.value })
+                onChange({ ...form, accountId: event.target.value, exchange: accounts.find(a => a.accountId === event.target.value)?.exchange ?? "BINANCE_USDM", apiKey: "", secretKey: "" })
               }
             >
               {accounts
@@ -87,14 +87,15 @@ export function CredentialEditorDialog({
           <label>
             <span>凭证类型</span>
             <select value={form.exchange} onChange={(event) => onChange({ ...form, exchange: event.target.value as ExchangeCredentialForm["exchange"] })}>
-              <option value="BINANCE_USDM">Binance 合约 USDM</option>
-              <option value="BINANCE_SPOT">Binance 现货 Spot</option>
+              {form.exchange === "KRAKEN_FUTURES" ? <option value="KRAKEN_FUTURES">Kraken 合约 Flex</option> : <>
+                <option value="BINANCE_USDM">Binance 合约 USDM</option>
+              <option value="BINANCE_SPOT">Binance 现货 Spot</option></>}
             </select>
           </label>
           <label>
             <span>API Key</span>
             <input
-              type="password"
+              type="password" disabled={form.exchange === "KRAKEN_FUTURES" && (typeof window === "undefined" || window.location.protocol !== "https:")}
               autoComplete="off"
               value={form.apiKey}
               onChange={(event) =>
@@ -105,7 +106,7 @@ export function CredentialEditorDialog({
           <label>
             <span>Secret Key</span>
             <input
-              type="password"
+              type="password" disabled={form.exchange === "KRAKEN_FUTURES" && (typeof window === "undefined" || window.location.protocol !== "https:")}
               autoComplete="new-password"
               value={form.secretKey}
               onChange={(event) =>
@@ -117,18 +118,20 @@ export function CredentialEditorDialog({
         <div className="config-safety">
           <b>提交前检查</b>
           <span>
-            Binance 侧仅开启合约交易权限、关闭提现、配置服务器 IP
-            白名单；这里不设置交易额度和杠杆，所有下单参数由人工委托或各策略独立配置。
+            {form.exchange === "KRAKEN_FUTURES" ? "服务器托管密钥可直接导入。手动录入需要 HTTPS。校验仅查询余额、持仓与挂单。" : <>Binance 侧仅开启合约交易权限、关闭提现、配置服务器 IP
+            白名单；这里不设置交易额度和杠杆，所有下单参数由人工委托或各策略独立配置。</>}
           </span>
         </div>
         <div className="config-actions">
           <button onClick={onClose}>取消</button>
+          {form.exchange === "KRAKEN_FUTURES" && <button className="primary-btn" disabled={saving || !form.label || Boolean(form.apiKey || form.secretKey)}
+            onClick={() => onSave(true)}>导入服务器托管密钥</button>}
           <button
             className="primary-btn"
             disabled={
               saving || !form.apiKey || !form.secretKey || !form.label
             }
-            onClick={onSave}
+            onClick={() => onSave(false)}
           >
             {saving ? "加密保存中…" : "加密保存并关闭实盘"}
           </button>
