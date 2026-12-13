@@ -1,4 +1,5 @@
 "use client";
+import { KrakenPaperBoard } from "./kraken-paper-board";
 
 /* eslint-disable react-hooks/set-state-in-effect -- board state mirrors local draft, pool hydration, and polling responses. */
 
@@ -338,16 +339,7 @@ function MiniCandleChart({
   );
 }
 
-export function ManualOrderBoard({
-  tradingAccounts,
-  exchangeCredentials,
-  selectedAccountId,
-  setSelectedAccountId,
-  pool,
-  setToast,
-  executionEnvironment = "LIVE",
-  setExecutionEnvironment,
-}: {
+type ManualBoardProps = {
   tradingAccounts: TradingAccount[];
   exchangeCredentials: ExchangeCredential[];
   selectedAccountId: string;
@@ -356,7 +348,32 @@ export function ManualOrderBoard({
   setToast: (value: string) => void;
   executionEnvironment?: "LIVE" | "PAPER";
   setExecutionEnvironment?: (environment: "LIVE" | "PAPER") => void;
-}) {
+};
+
+export function ManualOrderBoard(props: ManualBoardProps) {
+  const [krakenPaper, setKrakenPaper] = useState(false);
+  if (props.executionEnvironment === "PAPER" && krakenPaper) {
+    return (
+      <div className="work-page">
+        <button type="button" onClick={() => setKrakenPaper(false)}>返回 Binance 虚拟盘（清空本次练习）</button>
+        <KrakenPaperBoard />
+      </div>
+    );
+  }
+  return <BinanceManualBoard {...props} openKraken={() => setKrakenPaper(true)} />;
+}
+
+function BinanceManualBoard({
+  tradingAccounts,
+  exchangeCredentials,
+  selectedAccountId,
+  setSelectedAccountId,
+  pool,
+  setToast,
+  executionEnvironment = "LIVE",
+  setExecutionEnvironment,
+  openKraken,
+}: ManualBoardProps & { openKraken: () => void }) {
   const [windowCount, setWindowCount] = useState<4 | 5 | 6>(6);
   const [columns, setColumns] = useState<2 | 3>(3);
   const [fullScreen, setFullScreen] = useState(false);
@@ -691,6 +708,9 @@ export function ManualOrderBoard({
           <p>只负责人工下单；订单成交后自动进入平台统一持仓、结算与收益链路</p>
         </div>
         <div className="manual-board-topbar-right">
+          {executionEnvironment === "PAPER" && (
+            <button type="button" onClick={openKraken}>Kraken 永续模拟</button>
+          )}
           <span className="manual-board-live-dot"><i /> Binance 实时行情 · {executionEnvironment}</span>
           <label>执行环境
             <select aria-label="人工下单执行环境" value={executionEnvironment} onChange={(event) => setExecutionEnvironment?.(event.target.value === "PAPER" ? "PAPER" : "LIVE")}>

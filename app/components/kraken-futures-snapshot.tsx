@@ -1,7 +1,55 @@
 "use client";
 
 import { useState } from "react";
-import type { FuturesSnapshot } from "../../lib/kraken-futures";
+import type { FlexWallet, FuturesSnapshot } from "../../lib/kraken-futures";
+
+export function KrakenWallet() {
+  const [wallet, setWallet] = useState<FlexWallet | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function query() {
+    setBusy(true);
+    setError("");
+    setWallet(null);
+    try {
+      const response = await fetch("/api/control/kraken-futures?view=wallet", {
+        cache: "no-store", signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) {
+        setError(response.status === 502 ? "Kraken Flex 查询失败，余额未知" : "请核对本机账户绑定与管理员权限");
+        return;
+      }
+      setWallet(await response.json());
+    } catch {
+      setError("连接失败，余额未知");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel control-panel">
+      <div className="panel-head">
+        <div><h2>Kraken 合约 · Flex</h2><p>本机绑定账户 · USD · 只读</p></div>
+        <button className="primary-btn" type="button" onClick={query} disabled={busy}>
+          {busy ? "查询中…" : "查询账户余额"}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {wallet && <div className="data-table">
+        <p>接收时间 {new Date(wallet.receivedAt).toLocaleString()}</p>
+        <table>
+          <thead><tr><th>余额估值</th><th>组合权益</th><th>保证金权益</th><th>可用保证金</th><th>初始保证金（含挂单）</th><th>合约浮盈亏</th></tr></thead>
+          <tbody><tr>
+            <td>{wallet.balance}</td><td>{wallet.portfolio}</td><td>{wallet.marginEquity}</td>
+            <td>{wallet.available}</td><td>{wallet.initialMargin}</td><td>{wallet.futuresPnl}</td>
+          </tr></tbody>
+        </table>
+      </div>}
+    </section>
+  );
+}
 
 export function KrakenFuturesSnapshot() {
   const [snapshot, setSnapshot] = useState<FuturesSnapshot | null>(null);

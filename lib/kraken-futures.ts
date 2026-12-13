@@ -1,5 +1,5 @@
-type Credentials = { apiKey: string; secret: string };
-type Resource = "openpositions" | "openorders";
+type Credentials = { apiKey: string; secret: string; reader?: typeof fetch };
+type Resource = "openpositions" | "openorders" | "accounts";
 
 export type FuturesPosition = {
   symbol: string;
@@ -76,7 +76,8 @@ export function parseFuturesSnapshot(positions: unknown, orders: unknown): Futur
 
 async function readResource(credentials: Credentials, resource: Resource) {
   const authent = await signFuturesRead(credentials.secret, resource);
-  const response = await fetch("https://futures.kraken.com/derivatives/api/v3/" + resource, {
+  const read = credentials.reader ?? fetch;
+  const response = await read("https://futures.kraken.com/derivatives/api/v3/" + resource, {
     method: "GET",
     headers: { APIKey: credentials.apiKey, Authent: authent },
     redirect: "error",
@@ -93,4 +94,32 @@ export async function readFuturesSnapshot(credentials: Credentials) {
     readResource(credentials, "openorders"),
   ]);
   return parseFuturesSnapshot(positions, orders);
+}
+
+export function parseFlexWallet(value: unknown) {
+  const response = record(value);
+  if (response.result !== "success") throw new Error("Kraken 账户查询失败");
+  const wallet = record(record(response.accounts).flex);
+  function amount(field: string) {
+    const number = wallet[field];
+    if (typeof number !== "number" || !Number.isFinite(number)) {
+      throw new Error("Kraken Flex 账户数据不完整");
+    }
+    return number;
+  }
+  return {
+    balance: amount("balanceValue"),
+    portfolio: amount("portfolioValue"),
+    available: amount("availableMargin"),
+    marginEquity: amount("marginEquity"),
+    futuresPnl: amount("futuresPnl"),
+    initialMargin: amount("initialMarginWithOrders"),
+    receivedAt: Date.now(),
+  };
+}
+
+export type FlexWallet = ReturnType<typeof parseFlexWallet>;
+
+export async function readFlexWallet(credentials: Credentials) {
+  return parseFlexWallet(await readResource(credentials, "accounts"));
 }

@@ -22,6 +22,30 @@ if (!main) {
   throw new Error("Production Worker entrypoint is missing");
 }
 
+// Explicit local binding only. Keep the server credentials file out of the build and worker.
+if (process.env.NQ_LOCAL_KRAKEN_FILE) {
+  if (host !== "127.0.0.1" || !process.env.NQ_KRAKEN_FUTURES_OWNER) {
+    throw new Error("Kraken 本机账户要求绑定 127.0.0.1 并指定管理员");
+  }
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(process.env.NQ_LOCAL_KRAKEN_FILE, "utf8");
+  const entries = [...source.matchAll(/^.*kraken.*合约.*\r?\n[ \t]*公钥[：: \t]+([A-Za-z0-9_+/=-]+)[ \t]*\r?\n[ \t]*密钥[：: \t]+([A-Za-z0-9+/=]+)[ \t]*\r?$/gim)];
+  if (entries.length !== 1) throw new Error("无法唯一识别 Kraken 合约密钥");
+  if (process.env.NQ_KRAKEN_FORWARD_PORT) {
+    const { localKrakenRead } = await import("./kraken-local-read.mjs");
+    workerOptions.serviceBindings = {
+      ...workerOptions.serviceBindings,
+      KRAKEN_READ: localKrakenRead(Number(process.env.NQ_KRAKEN_FORWARD_PORT)),
+    };
+  }
+  workerOptions.bindings = {
+    ...workerOptions.bindings,
+    NQ_KRAKEN_FUTURES_OWNER: process.env.NQ_KRAKEN_FUTURES_OWNER,
+    NQ_KRAKEN_FUTURES_KEY: entries[0][1],
+    NQ_KRAKEN_FUTURES_SECRET: entries[0][2],
+  };
+}
+
 const runtime = new Miniflare({
   host,
   port,

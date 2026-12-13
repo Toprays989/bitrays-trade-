@@ -44,11 +44,11 @@ export function parseQuotes(market: KrakenMarket, data: TickerResponse): KrakenQ
   return quotes;
 }
 
-export async function getKrakenQuotes(market: KrakenMarket) {
+export async function getKrakenQuotes(market: KrakenMarket, read = fetch) {
   const url = market === "spot"
     ? "https://api.kraken.com/0/public/Ticker?pair=XBTUSD,ETHUSD"
     : "https://futures.kraken.com/derivatives/api/v3/tickers";
-  const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  const response = await read(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error("Kraken 行情请求失败");
   return parseQuotes(market, await response.json() as TickerResponse);
 }

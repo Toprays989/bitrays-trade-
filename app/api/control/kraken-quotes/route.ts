@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { getKrakenQuotes } from "../../../../lib/kraken-public";
 import { isResponse, requirePermission } from "../shared";
 
@@ -11,7 +12,8 @@ export async function GET(request: Request) {
     return Response.json({ error: "请选择现货或永续合约" }, { status: 400 });
   }
   try {
-    const quotes = await getKrakenQuotes(market);
+    const service = (env as unknown as { KRAKEN_READ?: { fetch: typeof fetch } }).KRAKEN_READ;
+    const quotes = await getKrakenQuotes(market, market === "futures" ? service?.fetch.bind(service) : undefined);
     if (quotes.length) {
       return Response.json({ quotes, receivedAt: Date.now() }, {
         headers: { "Cache-Control": "no-store" },

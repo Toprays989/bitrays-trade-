@@ -166,6 +166,7 @@ import {
 import { OrdersView } from "./components/orders-view";
 import { PositionsView } from "./components/positions-view";
 import { AccountDirectoryRow } from "./components/account-directory-row";
+import { KrakenWallet } from "./components/kraken-futures-snapshot";
 import {
   CredentialActionDialog,
   CredentialEditorDialog,
@@ -4179,6 +4180,8 @@ function WorkspacePage({
       />
     );
 
+  const localKraken = typeof window !== "undefined" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
   if (active === "manual")
     return (
       <ManualOrderBoard
@@ -10651,8 +10654,7 @@ function WorkspacePage({
   if (active === "position")
     return (
       <PositionsView
-        showKraken={executionEnvironment === "LIVE" && typeof window !== "undefined" &&
-          ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)}
+        showKraken={executionEnvironment === "LIVE" && localKraken}
         livePositions={livePositions}
         positionsLoaded={positionsLoaded}
         strategyNames={Object.fromEntries(
@@ -10771,6 +10773,7 @@ function WorkspacePage({
   if (active === "accounts")
     return (
       <div className="work-page">
+        {localKraken && executionEnvironment === "LIVE" && <KrakenWallet />}
         <section className="panel control-panel account-directory">
           <div className="panel-head">
             <div>
