@@ -101,7 +101,10 @@ export async function readFuturesSnapshot(credentials: Credentials) {
 export function parseFlexWallet(value: unknown) {
   const response = record(value);
   if (response.result !== "success") throw new Error("Kraken 账户查询失败");
-  const wallet = record(record(response.accounts).flex);
+  const accounts = record(response.accounts);
+  const wallet = record(accounts.flex);
+  const cash = record(accounts.cash ?? {});
+  const cashUsdt = record(cash.balances ?? {}).usdt;
   function amount(field: string) {
     const number = wallet[field];
     if (typeof number !== "number" || !Number.isFinite(number)) {
@@ -109,7 +112,16 @@ export function parseFlexWallet(value: unknown) {
     }
     return number;
   }
+  const currencies = record(wallet.currencies ?? {});
+  function quantity(code: "USD" | "USDT") {
+    if (!(code in currencies)) return null;
+    const value = record(currencies[code]).quantity;
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  }
   return {
+    cashUsdt: typeof cashUsdt === "number" && Number.isFinite(cashUsdt) ? cashUsdt : null,
+    usdt: quantity("USDT"),
+    usd: quantity("USD"),
     balance: amount("balanceValue"),
     portfolio: amount("portfolioValue"),
     available: amount("availableMargin"),

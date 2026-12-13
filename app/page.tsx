@@ -4183,6 +4183,7 @@ function WorkspacePage({
 
   const localKraken = typeof window !== "undefined" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+  const readKraken = localKraken || (typeof window !== "undefined" && window.location.protocol === "https:");
   if (active === "manual")
     return (
       <>
@@ -10658,7 +10659,7 @@ function WorkspacePage({
   if (active === "position")
     return (
       <PositionsView
-        showKraken={executionEnvironment === "LIVE" && localKraken}
+        showKraken={executionEnvironment === "LIVE" && readKraken}
         livePositions={livePositions}
         positionsLoaded={positionsLoaded}
         strategyNames={Object.fromEntries(
@@ -10777,7 +10778,7 @@ function WorkspacePage({
   if (active === "accounts")
     return (
       <div className="work-page">
-        {localKraken && executionEnvironment === "LIVE" && <KrakenWallet />}
+        {readKraken && executionEnvironment === "LIVE" && <KrakenWallet />}
         <section className="panel control-panel account-directory">
           <div className="panel-head">
             <div>

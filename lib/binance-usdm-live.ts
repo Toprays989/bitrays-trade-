@@ -1,3 +1,4 @@
+import { verificationQuantity } from "./binance-verification.ts";
 import { env } from "cloudflare:workers";
 import { createHmac } from "node:crypto";
 import {
@@ -1384,11 +1385,15 @@ export async function verifyLiveAccount(credentials: {
     ),
   ]);
   const hedgeMode = Boolean(positionMode.data.dualSidePosition);
+  const { contract } = await getBinanceLiveContractRule("BTCUSDT");
+  const quantity = verificationQuantity(contract);
+  if (!quantity || contract.symbol !== "BTCUSDT")
+    throw new BinanceLiveError("BTCUSDT 行情或规则异常，无法校验下单权限", 503);
   const testOrderParams: Record<string, string | number | boolean> = {
     symbol: "BTCUSDT",
     side: "BUY",
     type: "MARKET",
-    quantity: 0.001,
+    quantity,
   };
   if (hedgeMode) testOrderParams.positionSide = "LONG";
   const tradeTest = await signedLiveRequest<Record<string, never>>(

@@ -67,3 +67,18 @@ test("limit order fills once, stop cancels an outstanding add and closes the sho
   assert.equal(closed.balance, 9988);
   assert.equal(evaluateBook(closed, book), closed);
 });
+
+test("Flex separates collateral quantities from USD margin and missing currencies", () => {
+  const flex = { balanceValue: 100, portfolioValue: 100, availableMargin: 99,
+    marginEquity: 99, futuresPnl: 0, initialMarginWithOrders: 0,
+    currencies: { USD: { quantity: 10 } } };
+  const read = () => parseFlexWallet({ result: "success", accounts: { flex, cash: { balances: { usdt: 24 } } } });
+  assert.equal(read().cashUsdt, 24);
+  assert.equal(read().usdt, null);
+  assert.equal(read().usd, 10);
+  flex.currencies.USDT = { quantity: 90 };
+  assert.equal(read().usdt, 90);
+  assert.equal(read().available, 99);
+  flex.currencies.USDT.quantity = 0;
+  assert.equal(read().usdt, 0);
+});

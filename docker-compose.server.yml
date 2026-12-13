@@ -26,6 +26,7 @@ services:
       binance-proxy:
         condition: service_healthy
     volumes:
+      - /opt/nexus-quant-contract-trader/secrets/kraken:/run/kraken:ro
       - /opt/nexus-quant-contract-trader/data/wrangler:/var/lib/nexus-quant/wrangler
     healthcheck:
       test: ["CMD", "node", "/app/deploy/app-healthcheck.mjs"]

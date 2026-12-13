@@ -50,6 +50,19 @@ if (process.env.NQ_LOCAL_KRAKEN_FILE) {
   };
 }
 
+// Only the read route may decrypt the hosted wallet. Never populate order bindings.
+if (!process.env.NQ_LOCAL_KRAKEN_FILE) {
+  const { existsSync, readFileSync } = await import("node:fs");
+  const path = "/run/kraken/flex.enc";
+  if (existsSync(path)) {
+    workerOptions.bindings = {
+      ...workerOptions.bindings,
+      NQ_KRAKEN_FUTURES_OWNER: process.env.NQ_KRAKEN_FUTURES_OWNER || "admin@nexusquant.local",
+      NQ_KRAKEN_FLEX_ENVELOPE: readFileSync(path, "utf8"),
+    };
+  }
+}
+
 const runtime = new Miniflare({
   host,
   port,

@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { decryptCredential } from "../../../../lib/credential-vault";
 import { getSession } from "../../../../lib/app-auth";
 import { readFlexWallet, readFuturesSnapshot } from "../../../../lib/kraken-futures";
 import { requirePermission, isResponse } from "../shared";
@@ -6,6 +7,7 @@ import { requirePermission, isResponse } from "../shared";
 export const dynamic = "force-dynamic";
 
 type LocalBindings = {
+  NQ_KRAKEN_FLEX_ENVELOPE?: string;
   KRAKEN_READ?: { fetch: typeof fetch };
   NQ_KRAKEN_FUTURES_OWNER?: string;
   NQ_KRAKEN_FUTURES_KEY?: string;
@@ -14,8 +16,10 @@ type LocalBindings = {
 
 export async function GET(request: Request) {
   const headers = { "Cache-Control": "private, no-store" };
-  const host = new URL(request.url).hostname;
-  if (!["127.0.0.1", "localhost", "[::1]"].includes(host)) {
+  const url = new URL(request.url);
+  const envelope = (env as unknown as LocalBindings).NQ_KRAKEN_FLEX_ENVELOPE;
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (!local && (!envelope || url.protocol !== "https:")) {
     return new Response(null, { status: 404, headers });
   }
   const wallet = new URL(request.url).searchParams.get("view") === "wallet";
@@ -26,8 +30,17 @@ export async function GET(request: Request) {
   if (!owner || user.email !== owner || user.role !== "ADMIN" || !await getSession(request, owner)) {
     return new Response(null, { status: 403, headers });
   }
-  const apiKey = bindings.NQ_KRAKEN_FUTURES_KEY;
-  const secret = bindings.NQ_KRAKEN_FUTURES_SECRET;
+  let apiKey = bindings.NQ_KRAKEN_FUTURES_KEY;
+  let secret = bindings.NQ_KRAKEN_FUTURES_SECRET;
+  if (envelope) {
+    try {
+      const { ciphertext, iv } = JSON.parse(envelope);
+      const clear = await decryptCredential(ciphertext, iv, `nexusquant:${owner}:kraken-flex:v1`);
+      ({ apiKey, secret } = JSON.parse(clear));
+    } catch {
+      return new Response(null, { status: 503, headers });
+    }
+  }
   if (!apiKey || !secret) return new Response(null, { status: 503, headers });
   try {
     const reader = bindings.KRAKEN_READ?.fetch.bind(bindings.KRAKEN_READ);
