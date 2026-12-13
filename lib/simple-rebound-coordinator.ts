@@ -20,7 +20,7 @@ export function coordinateSimpleReboundCycle(input: Readonly<{
         markPrice: input.market.find((row) => row.symbol === slot.symbol)?.currentMarkPrice ?? 0,
       }),
     }))
-    .filter((item) => item.action !== "HOLD");
+    .filter((item): item is typeof item & { action: Exclude<typeof item.action, "HOLD"> } => item.action !== "HOLD");
   const freeSlots = availableSimpleReboundSlots(input.slots);
   const entries = freeSlots > 0
     ? scanSimpleReboundCandidates(input.market)

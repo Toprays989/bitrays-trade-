@@ -5,7 +5,7 @@ import { strategies, tradingAccounts, exchangeCredentials } from "../../../../db
 import { loadSimpleReboundMarketRows } from "../../../../lib/simple-rebound-market-adapter.ts";
 import { loadSimpleReboundSlots, occupyPersistedSimpleReboundSlot, releasePersistedSimpleReboundSlot } from "../../../../lib/simple-rebound-slot-store.ts";
 import { runSimpleReboundCycle, shouldSkipSimpleReboundMarketLoad } from "../../../../lib/simple-rebound-runner.ts";
-import { appendSimpleReboundEvents } from "../../../../lib/simple-rebound-event-store.ts";
+import { appendSimpleReboundEvents, type PersistableSimpleReboundEvent } from "../../../../lib/simple-rebound-event-store.ts";
 import { SIMPLE_REBOUND_EVENT_TYPES } from "../../../../lib/simple-rebound-events.ts";
 import { getBinanceLiveContractRule } from "../../../../lib/binance-usdm-live.ts";
 import { credentialContext, decryptCredential, liveTradingAllowedByServer } from "../../../../lib/credential-vault.ts";
@@ -85,7 +85,7 @@ export async function POST(request: Request) {
   }
   const market = await loadSimpleReboundMarketRows();
   const result = runSimpleReboundCycle({ market, slots, nowMs });
-  const events = [...result.events];
+  const events: PersistableSimpleReboundEvent[] = [...result.events];
   if (nowMs - (lastScanLogAt.get(strategyId) ?? 0) >= 15_000) {
     lastScanLogAt.set(strategyId, nowMs);
     events.unshift({
@@ -151,11 +151,11 @@ export async function POST(request: Request) {
           const { contract } = await getBinanceLiveContractRule(slot.symbol);
           const rawQuantity = SIMPLE_REBOUND_CONFIG.orderNotionalUsdt / slot.entryPrice;
           const quantity = Math.floor(rawQuantity / contract.quantityStep) * contract.quantityStep;
-          const submitted = await submitSimpleReboundLiveExit({ confirmation: SIMPLE_REBOUND_LIVE_CONFIRMATION, credentials: { apiKey, secretKey }, slot, reason: exit.reason, quantity, quantityStep: contract.quantityStep });
+          const submitted = await submitSimpleReboundLiveExit({ confirmation: SIMPLE_REBOUND_LIVE_CONFIRMATION, credentials: { apiKey, secretKey }, slot, reason: exit.action, quantity, quantityStep: contract.quantityStep });
           const status = String(submitted.result.data.status ?? "").toUpperCase();
           const didFill = status === "FILLED" || Number(submitted.result.data.executedQty ?? 0) > 0;
           if (didFill) { await releasePersistedSimpleReboundSlot(strategyId, exit.slotId); exited += 1; }
-          await appendSimpleReboundEvents({ strategyId, traceId: `srb_exit_${strategyId}_${exit.slotId}_${nowMs}`, events: [{ eventType: SIMPLE_REBOUND_EVENT_TYPES.EXIT, stage: "POSITION_MANAGEMENT", outcome: didFill ? "PASSED" : "PENDING", symbol: slot.symbol, eventAt: nowMs, message: didFill ? "SIMPLE_REBOUND 退出成交，已交给持仓管理" : `退出已提交，交易所状态 ${status || "UNKNOWN"}`, detail: { slotId: exit.slotId, reason: exit.reason, exchangeStatus: status } }] });
+          await appendSimpleReboundEvents({ strategyId, traceId: `srb_exit_${strategyId}_${exit.slotId}_${nowMs}`, events: [{ eventType: SIMPLE_REBOUND_EVENT_TYPES.EXIT, stage: "POSITION_MANAGEMENT", outcome: didFill ? "PASSED" : "PENDING", symbol: slot.symbol, eventAt: nowMs, message: didFill ? "SIMPLE_REBOUND 退出成交，已交给持仓管理" : `退出已提交，交易所状态 ${status || "UNKNOWN"}`, detail: { slotId: exit.slotId, reason: exit.action, exchangeStatus: status } }] });
         } catch (error) { errors.push(`${exit.symbol}: ${error instanceof Error ? error.message : String(error)}`); }
       }
       execution = { enabled: true, attempted, filled, exited, errors };

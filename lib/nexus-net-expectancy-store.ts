@@ -60,7 +60,7 @@ export async function loadNexusProbabilitySamples(input: {
     if (
       row.exactNetPnlUsdt === null ||
       row.exactNetPnlUsdt === undefined ||
-      row.exactNetPnlUsdt === ""
+      String(row.exactNetPnlUsdt).trim() === ""
     ) return [];
     const pnl = Number(row.exactNetPnlUsdt);
     if (!Number.isFinite(pnl)) return [];

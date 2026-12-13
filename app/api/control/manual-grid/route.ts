@@ -108,7 +108,7 @@ export async function POST(request: Request) {
     return Response.json({ error: `区间边界必须按 ${contract.priceTickSize} 的价格步长设置` }, { status: 400 });
   if (totalQuantity < contract.minOrderQty || !tickAligned(totalQuantity, contract.quantityStep))
     return Response.json({ error: `总数量必须不小于 ${contract.minOrderQty} 且按 ${contract.quantityStep} 步长设置` }, { status: 400 });
-  if (Number.isFinite(Number(contract.maxLeverage)) && leverage > Number(contract.maxLeverage)) return Response.json({ error: `杠杆不能超过合约上限 ${contract.maxLeverage}` }, { status: 400 });
+  if ("maxLeverage" in contract && Number.isFinite(Number(contract.maxLeverage)) && leverage > Number(contract.maxLeverage)) return Response.json({ error: `杠杆不能超过合约上限 ${contract.maxLeverage}` }, { status: 400 });
   let rawLevels;
   let quantities;
   try {

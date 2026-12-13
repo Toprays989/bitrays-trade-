@@ -1549,7 +1549,7 @@ function positionManagementActionReference(
 
 function trailingEvidenceMode(
   opportunity: PositionManagementOpportunity | null,
-): Parameters<typeof dynamicProfitProtection>[0]["evidenceMode"] {
+): NonNullable<Parameters<typeof dynamicProfitProtection>[0]["evidenceMode"]> {
   if (!opportunity?.evidenceGate?.effective) return "UNAVAILABLE";
   if (opportunity.state === "TREND_INVALIDATED") return "INVALIDATED";
   if (

@@ -568,7 +568,7 @@ export async function reconcileStrategyPendingEntryOrders(input: {
         evidence: nextEvidence,
       });
       const preservesFrozenDecision = rearmState === "ORDER_READY" &&
-        record(nextEvidence.frozenExecutionDecision).approved === true;
+        record(evidence.frozenExecutionDecision).approved === true;
       const traceResultCode = canRearm
         ? "ANALYZED_LIMIT_RECALCULATE"
         : validationBlock

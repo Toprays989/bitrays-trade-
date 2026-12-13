@@ -278,7 +278,7 @@ export function strategyEditorConfig(strategy: ConfiguredStrategy) {
     {
       ...base,
       ...editableConfig,
-      execution,
+      execution: { ...base.execution, ...execution },
       assetClassScope: normalizeStrategyAssetClassScope({
         value: editableConfig.assetClassScope,
         selectedSymbols: Array.isArray(editableConfig.selectedSymbols)

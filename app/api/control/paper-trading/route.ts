@@ -70,7 +70,7 @@ export async function POST(request: Request) {
     const triggered: Array<{ id: number; symbol: string; reason: "TAKE_PROFIT" | "STOP_LOSS"; price: number; pnl: number }> = [];
     for (const position of open) {
       const mark = markBySymbol.get(position.symbol);
-      if (!Number.isFinite(mark) || mark <= 0) continue;
+      if (mark === undefined || !Number.isFinite(mark) || mark <= 0) continue;
       const take = plan(JSON.parse(position.takeProfitPlanJson || "[]"));
       const stop = plan(JSON.parse(position.stopLossPlanJson || "[]"));
       const hitTake = position.direction === "LONG" ? take.some((level) => mark >= level) : take.some((level) => mark <= level);

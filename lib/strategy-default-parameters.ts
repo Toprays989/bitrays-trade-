@@ -271,7 +271,7 @@ function createProfile(input: ProfileInput): StrategyDefaultParameterProfile {
   });
 }
 
-const PROFILES: Readonly<Record<StrategyTriggerKind, StrategyDefaultParameterProfile>> =
+const PROFILES: Readonly<Record<Exclude<StrategyTriggerKind, "SIMPLE_REBOUND">, StrategyDefaultParameterProfile>> =
   Object.freeze({
     LIQUIDATION_WINDOW: createProfile({
       leverage: 5,
@@ -512,7 +512,7 @@ const PROFILES: Readonly<Record<StrategyTriggerKind, StrategyDefaultParameterPro
   });
 
 export function strategyDefaultParameterProfile(
-  kind: StrategyTriggerKind,
+  kind: Exclude<StrategyTriggerKind, "SIMPLE_REBOUND">,
 ): StrategyDefaultParameterProfile {
   return PROFILES[kind];
 }
@@ -557,6 +557,8 @@ export function applyStrategyDefaultParameters<T extends object>(
   value: T,
   kind: StrategyTriggerKind,
 ): T {
+  // Simple Rebound owns its sizing and exits in simple-rebound-config.
+  if (kind === "SIMPLE_REBOUND") return value;
   const profile = strategyDefaultParameterProfile(kind);
   const source = value as Record<string, unknown>;
   const risk = record(source.risk);

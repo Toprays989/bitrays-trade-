@@ -4750,7 +4750,7 @@ async function upsertShortMonitorStatus(input: {
     "nexusMarketEyeDecision",
     "summary",
   );
-  const idleDiagnostic = shortMonitorIdleDiagnostic(input.triggerKind);
+  const idleDiagnostic = shortMonitorIdleDiagnostic(input.triggerKind ?? "");
   const monitorStatus =
     input.candidate?.nexusMarketEyeDecision.verdict ?? idleDiagnostic.status;
   const resultMessage =

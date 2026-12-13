@@ -31,7 +31,7 @@ export function applyManualGridExecutionResult(input: {
     return state;
   }
   if (input.result === "REJECTED") return state;
-  if (!Number.isInteger(input.positionId) || input.positionId <= 0) throw new Error("filled grid order requires positionId");
+  if (input.positionId === undefined || !Number.isInteger(input.positionId) || input.positionId <= 0) throw new Error("filled grid order requires positionId");
   if (state.positionId === null) {
     if (!Number.isInteger(input.nextPositionVersion) || input.nextPositionVersion! < 1) throw new Error("first fill requires positionVersion");
     state.positionId = input.positionId;

@@ -18,7 +18,7 @@ export type SimpleReboundReplayStep = Readonly<{
  * or exchange dependency, so it is safe for regression and failure testing.
  */
 export function replaySimpleReboundExecution(steps: readonly SimpleReboundReplayStep[]) {
-  let slots: (SimpleReboundSlot | null)[] = createSimpleReboundSlots();
+  let slots: readonly (SimpleReboundSlot | null)[] = createSimpleReboundSlots();
   const history: Array<Record<string, unknown>> = [];
   for (const step of steps) {
     const cycle = runSimpleReboundCycle({ market: step.market, slots, nowMs: step.nowMs });

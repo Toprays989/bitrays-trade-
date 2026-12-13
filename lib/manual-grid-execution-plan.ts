@@ -53,7 +53,7 @@ export function buildManualGridExecutionPlan(input: {
     }
     return { kind: "OPEN_NEW_POSITION", order };
   }
-  if (!Number.isInteger(input.positionVersion) || Number(input.positionVersion) < 1) {
+  if (input.positionVersion == null || !Number.isInteger(input.positionVersion) || Number(input.positionVersion) < 1) {
     throw new Error("existing position requires a valid positionVersion");
   }
   return {

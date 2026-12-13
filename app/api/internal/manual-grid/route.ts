@@ -118,7 +118,7 @@ export async function POST(request: Request) {
         break;
       }
       const nextState = execution.status === "FILLED" ? "FILLED" : execution.status === "EXECUTION_UNKNOWN" ? "EXECUTION_UNKNOWN" : "ERROR";
-      await db.update(manualEntryGridLevels).set({ state: nextState, triggerCount: level.triggerCount, clientOrderId: executionPlan.order.clientOrderId, lastTriggerPrice: currentPrice, lastTriggeredAt: now, lastError: execution.status === "ERROR" ? "网格订单执行失败" : null, updatedAt: now }).where(eq(manualEntryGridLevels.id, row.id));
+      await db.update(manualEntryGridLevels).set({ state: nextState, triggerCount: level.triggerCount, clientOrderId: executionPlan.order.clientOrderId, lastTriggerPrice: currentPrice, lastTriggeredAt: now, lastError: nextState === "ERROR" ? "网格订单执行失败" : null, updatedAt: now }).where(eq(manualEntryGridLevels.id, row.id));
       if (execution.status === "FILLED" && executionPlan.kind === "OPEN_NEW_POSITION" && execution.positionId) {
         await db.update(manualEntryGridPlans).set({ positionId: execution.positionId, positionVersion: 1, updatedAt: now }).where(and(eq(manualEntryGridPlans.id, plan.id), eq(manualEntryGridPlans.status, "ARMED")));
         activePlan = { ...activePlan, positionId: execution.positionId, positionVersion: 1 };
@@ -127,7 +127,7 @@ export async function POST(request: Request) {
         await db.update(manualEntryGridPlans).set({ status: "ERROR", lastBlockReason: "MANUAL_GRID_EXECUTION_UNKNOWN", updatedAt: now }).where(eq(manualEntryGridPlans.id, plan.id));
         break;
       }
-      if (execution.status === "ERROR") {
+      if (nextState === "ERROR") {
         await db.update(manualEntryGridPlans).set({ status: "ERROR", lastBlockReason: "MANUAL_GRID_EXECUTION_ERROR", updatedAt: now }).where(eq(manualEntryGridPlans.id, plan.id));
         break;
       }

@@ -1394,7 +1394,7 @@ export async function POST(request: Request) {
     );
   const triggerKinds = runningStrategies.flatMap((strategy) => {
     const resolved = resolveLiquidationTrendConfig(safeParse(strategy.configJson));
-    return resolved.config ? [resolved.config.trigger.kind] : ["INVALID"];
+    return resolved.config ? [resolved.config.trigger.kind ?? "INVALID"] : ["INVALID"];
   });
   const [activeNonRollingTrace] = await db
     .select({ id: strategyExecutionTraces.id })
@@ -1422,7 +1422,7 @@ export async function POST(request: Request) {
       // The proxy retains the maximum configurable five-minute cluster window.
       // Read it only when a liquidation lifecycle can still consume it.
       ? getBinanceLiveLiquidationEvents(0, LIQUIDATION_FEED_RECOVERY_WINDOW_MS)
-      : Promise.resolve({ rows: [] }),
+      : Promise.resolve({ rows: [], aggregationWindowMs: undefined }),
     db
       .select({
         symbol: contractSymbols.symbol,
@@ -4720,7 +4720,7 @@ async function evaluateActiveTraces(
         ? "SHORT" as const
         : probabilityEvidence.direction === "LONG"
           ? "LONG" as const
-          : traceDirection;
+          : brainDirection;
       brainDirection = selectedDirection;
       triggerReferencePrice = Math.max(
         0,
@@ -5579,21 +5579,7 @@ async function evaluateActiveTraces(
               missing: machine.missing,
             })),
         });
-        const marketEyeDecision = triggerKind === "THREE_MINUTE_PROBABILITY"
-          ? decideThreeMinuteProbabilityEye({
-              probabilityEvidence: asRecord(
-                existingEvidence.threeMinuteProbability,
-              ),
-              direction,
-              minimumProbabilityPercent:
-                config.trigger.threeMinuteProbability
-                  ?.minimumProbabilityPercent ??
-                DEFAULT_THREE_MINUTE_PROBABILITY_TRIGGER_CONFIG.minimumProbabilityPercent,
-              minimumNetEdgeBps:
-                config.trigger.threeMinuteProbability?.minimumNetEdgeBps ??
-                DEFAULT_THREE_MINUTE_PROBABILITY_TRIGGER_CONFIG.minimumNetEdgeBps,
-            })
-          : nexusDecisionSnapshot.complete
+        const marketEyeDecision = nexusDecisionSnapshot.complete
             ? {
                 ...rawMarketEyeDecision,
                 dataIntegrity: nexusDecisionSnapshot.integrity,
@@ -5633,6 +5619,8 @@ async function evaluateActiveTraces(
         : { [brainDirection]: analyzeDirection(brainDirection) };
       let directionDecisionEvidence: Record<string, unknown> = {};
       if (competingDirectionMode) {
+        if (!directionAnalyses.LONG || !directionAnalyses.SHORT)
+          throw new Error("双向决策缺少方向分析结果");
         const analysisDecisionWindow = resolveNexusAnalysisDecisionWindow({
           analysisExpiresAtMs: trace.expiresAt.getTime(),
           evaluatedAtMs: brainEvaluatedAt,
@@ -5745,6 +5733,7 @@ async function evaluateActiveTraces(
       }
       const selectedDirectionAnalysis = directionAnalyses[brainDirection] ??
         directionAnalyses.LONG ?? directionAnalyses.SHORT;
+      if (!selectedDirectionAnalysis) throw new Error("缺少方向分析结果");
       const nexusBrainShadow = selectedDirectionAnalysis.nexusBrainShadow;
       const nexusOpportunity = selectedDirectionAnalysis.nexusOpportunity;
       const nexusPureStateMachine =
@@ -8632,7 +8621,7 @@ async function executeConfiguredEntry(
         nextStatus: "REJECTED",
         reasonCode: "PRE_SUBMISSION_MARGIN_INSUFFICIENT",
         reasonMessage: "Binance 最新可用保证金不足，未创建委托",
-        detail: evidence.nexusPreSubmissionMarginRefresh,
+        detail: asRecord(evidence.nexusPreSubmissionMarginRefresh),
       });
       executionIntentKey = null;
     } catch {

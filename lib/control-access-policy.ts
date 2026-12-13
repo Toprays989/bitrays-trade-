@@ -39,10 +39,11 @@ export function resolveStoredAccess(input: {
   dataScope: ControlDataScope;
   permissions: PermissionTag[];
 } {
-  const roleIsKnown = input.role === "ADMIN" ||
-    input.role === "OPERATOR" || input.role === "VIEWER";
+  const requestedRole = input.role;
+  const roleIsKnown = requestedRole === "ADMIN" ||
+    requestedRole === "OPERATOR" || requestedRole === "VIEWER";
   const role: ControlRole = roleIsKnown
-    ? input.role
+    ? requestedRole
     : "VIEWER";
   const dataScope: ControlDataScope = role === "ADMIN"
     ? "ALL"

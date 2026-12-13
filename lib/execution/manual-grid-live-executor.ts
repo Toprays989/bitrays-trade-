@@ -125,7 +125,7 @@ async function exchangeFill(input: {
     positionMode: input.credential.positionMode ?? "ONE_WAY",
     orderType: "MARKET",
   });
-  let execution = submitted.data;
+  let execution: typeof submitted.data | Awaited<ReturnType<typeof queryLiveOrder>>["data"] = submitted.data;
   let fill = fillFrom(execution);
   if (fill.status !== "FILLED" || fill.quantity <= 0 || fill.price <= 0) {
     try {

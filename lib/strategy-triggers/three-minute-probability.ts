@@ -25,7 +25,7 @@ export type ThreeMinuteProbabilityFact = Readonly<{
   eligibilityMode: "DIRECT_PROBABILITY";
   sampleCount: number;
   dataQuality: "READY" | "STALE" | "INSUFFICIENT";
-  featureVector: Readonly<Record<string, number | string>>;
+  featureVector: Readonly<Record<string, number | string | boolean>>;
   learningMode: "CALIBRATING" | "ACTIVE" | "OBSERVE_ONLY" | "MINIMUM_ORDER";
 }>;
 
@@ -53,7 +53,7 @@ export type ThreeMinuteProbabilityCandidate = Readonly<{
   eligibilityMode: "DIRECT_PROBABILITY";
   sampleCount: number;
   dataQuality: "READY";
-  featureVector: Readonly<Record<string, number | string>>;
+  featureVector: Readonly<Record<string, number | string | boolean>>;
   learningMode: "CALIBRATING" | "ACTIVE" | "OBSERVE_ONLY" | "MINIMUM_ORDER";
 }>;
 

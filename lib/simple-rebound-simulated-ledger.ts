@@ -27,7 +27,7 @@ export type SimpleReboundLedgerSnapshot = Readonly<{
 /** Local-only order ledger used by replay tests; it has no exchange side effects. */
 export class SimpleReboundSimulatedLedger {
   private readonly orders = new Map<string, SimpleReboundSimulatedOrder>();
-  private slots: (SimpleReboundSlot | null)[] = createSimpleReboundSlots();
+  private slots: readonly (SimpleReboundSlot | null)[] = createSimpleReboundSlots();
 
   submit(plan: SimpleReboundOrderPlan, nowMs: number) {
     const existing = this.orders.get(plan.clientOrderId);

@@ -183,7 +183,6 @@ export function SemiAutoOpportunityView({
   positions,
   canCreate,
   onExecuted,
-  handoff,
   executionEnvironment = "LIVE",
 }: {
   strategies: ConfiguredStrategy[];

@@ -1121,6 +1121,7 @@ async function submitPairLeg(input: {
 
 function buildRelativeStrengthRiskPlan(
   input: {
+    referencePrice: number;
     strategy: RunningStrategy;
     config: LiquidationTrendConfig;
     contract: ContractRow;
