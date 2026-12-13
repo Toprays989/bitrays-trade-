@@ -1,4 +1,5 @@
 "use client";
+import { ActionDialog } from "./management-controls";
 import { TradeRefresh } from "./trade-controls";
 
 import { DeskLedger } from "./desk-ledger";
@@ -283,12 +284,7 @@ export function OrdersView({
           </div>
         </section>
         {liveCancelOrderTarget && (
-          <div
-            className="modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="live-cancel-order-title"
-          >
+          <ActionDialog title="live-cancel-order-title" busy={liveCancelBusy} cancel={() => setLiveCancelOrderTarget(null)}>
             <div className="modal compact-modal">
               <button
                 className="modal-close"
@@ -336,7 +332,7 @@ export function OrdersView({
                 </button>
               </div>
             </div>
-          </div>
+          </ActionDialog>
         )}
       </div>
     );

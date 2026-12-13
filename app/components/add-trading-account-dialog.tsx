@@ -53,7 +53,7 @@ export function AddTradingAccountDialog({
             <h2 id="add-account-title">新增账户</h2>
             <p>先配置账户基础信息，再按需录入该账户的 AppKey</p>
           </div>
-          <button aria-label="关闭" onClick={onClose}>
+          <button aria-label="关闭" disabled={busy} onClick={onClose}>
             ×
           </button>
         </div>
@@ -111,7 +111,7 @@ export function AddTradingAccountDialog({
             </label>
             <label>
               <span><i>*</i> 凭证类型</span>
-              <select value={form.exchange} onChange={(event) => update("exchange", event.target.value as TradingAccountForm["exchange"]) }>
+              <select value={form.exchange} onChange={(event) => onChange({ ...form, exchange: event.target.value as TradingAccountForm["exchange"], apiKey: "", secretKey: "" })}>
                 {form.exchange === "KRAKEN_FUTURES" ? <option value="KRAKEN_FUTURES">Kraken 合约 Flex</option> : <>
                 <option value="BINANCE_USDM">Binance 合约 USDM</option>
                 <option value="BINANCE_SPOT">Binance 现货 Spot</option></>}
@@ -164,25 +164,8 @@ export function AddTradingAccountDialog({
         <div className="appkey-toolbar">
           <label>
             <span>AppKey 前缀</span>
-            <input value={form.accountId || "bys03"} readOnly />
+            <input value={form.accountId || "待填写"} readOnly />
           </label>
-          <div className="appkey-count">
-            <span>数量</span>
-            <button type="button" disabled>
-              −
-            </button>
-            <b>1</b>
-            <button type="button" disabled>
-              ＋
-            </button>
-          </div>
-          <button
-            type="button"
-            className="appkey-add-btn"
-            onClick={() => onChange({ ...form, apiKey: "", secretKey: "" })}
-          >
-            ＋ 新增 AppKey
-          </button>
           <span className="appkey-total">共 1 条</span>
         </div>
         <div className="appkey-table-wrap">
@@ -201,8 +184,8 @@ export function AddTradingAccountDialog({
             </thead>
             <tbody>
               <tr>
-                <td className="mono">{form.accountId || "bys03"}-01</td>
-                <td>{form.name ? `${form.name} AppKey` : "bys03-01"}</td>
+                <td className="mono">{form.accountId || "待填写"}-01</td>
+                <td>{form.name ? `${form.name} AppKey` : "待填写"}</td>
                 <td>
                   <span className="source-tag protect">{form.exchange === "BINANCE_SPOT" ? "现货" : "合约"}</span>
                 </td>
@@ -253,7 +236,7 @@ export function AddTradingAccountDialog({
                     }
                     disabled={!form.apiKey && !form.secretKey}
                   >
-                    删除
+                    清空输入
                   </button>
                 </td>
               </tr>
@@ -275,7 +258,7 @@ export function AddTradingAccountDialog({
           </div>
         )}
         <div className="config-actions add-account-actions">
-          <button onClick={onClose}>取消</button>
+          <button disabled={busy} onClick={onClose}>取消</button>
           <button
             className="primary-btn"
             disabled={busy || !canSubmit}

@@ -314,13 +314,23 @@ export type LiveOrderEvent = {
   createdAt: string | number;
   updatedAt: string | number;
 };
+import type { summarizeBalances, summarizeDesk } from "../../lib/operations-overview";
 export type OverviewData = {
+  operations: {
+    marketBalances: ReturnType<typeof summarizeBalances>;
+    scopedVenues: ExchangeCredential["exchange"][];
+    deskAllowed: boolean;
+    deskActivity: ReturnType<typeof summarizeDesk> | null;
+    deskLimited: boolean;
+    deskOnline: boolean | null;
+  };
   accountScope: {
     mode: "ALL" | "SINGLE";
     accountId: string | null;
     name: string;
   };
   accountOptions: Array<{
+    venue: ExchangeCredential["exchange"];
     accountId: string;
     name: string;
     isActive: boolean;

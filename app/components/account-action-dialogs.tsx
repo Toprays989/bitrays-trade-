@@ -1,4 +1,5 @@
 "use client";
+import { ActionDialog } from "./management-controls";
 
 import type { TradingAccount } from "../client/workspace-model";
 
@@ -23,12 +24,7 @@ export function AccountDeleteDialog({
   const expectedConfirmation = `DELETE ACCOUNT ${target.accountId}`;
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="delete-account-title"
-    >
+    <ActionDialog title="delete-account-title" busy={busy} cancel={onClose}>
       <div className="modal">
         <span className="modal-icon">!</span>
         <h2 id="delete-account-title">确认删除子账户？</h2>
@@ -44,11 +40,11 @@ export function AccountDeleteDialog({
             className="modal-confirm-input"
             value={confirmation}
             onChange={(event) => onConfirmationChange(event.target.value)}
-            autoFocus
+            aria-label="输入确认文字" disabled={busy}
           />
         </label>
         <div>
-          <button onClick={onClose}>取消</button>
+          <button disabled={busy} onClick={onClose}>取消</button>
           <button
             className="danger-btn"
             disabled={busy || confirmation !== expectedConfirmation}
@@ -58,7 +54,7 @@ export function AccountDeleteDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ActionDialog>
   );
 }
 
@@ -78,12 +74,7 @@ export function AccountDisableDialog({
   if (!target) return null;
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="disable-account-title"
-    >
+    <ActionDialog title="disable-account-title" busy={busy} cancel={onClose}>
       <div className="modal">
         <span className="modal-icon">!</span>
         <h2 id="disable-account-title">确认停用交易子账户？</h2>
@@ -94,7 +85,7 @@ export function AccountDisableDialog({
           笔等待订单。已有仓位不会被强制平仓，仍可修改止盈止损并继续接受风控巡检。
         </p>
         <div>
-          <button onClick={onClose}>取消</button>
+          <button disabled={busy} onClick={onClose}>取消</button>
           <button
             className="danger-btn"
             disabled={busy}
@@ -104,7 +95,7 @@ export function AccountDisableDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ActionDialog>
   );
 }
 
@@ -124,22 +115,17 @@ export function AccountPauseDialog({
   if (!target) return null;
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="pause-account-title"
-    >
+    <ActionDialog title="pause-account-title" busy={busy} cancel={onClose}>
       <div className="modal">
         <span className="modal-icon">!</span>
         <h2 id="pause-account-title">确认安全暂停账户自动化？</h2>
         <p>
-          {target.name} 将暂停 {target.stats.runningStrategies} 个运行策略并撤销{" "}
+          {target.name}（{target.accountId}）将暂停 {target.stats.runningStrategies} 个运行策略并撤销{" "}
           {target.stats.pendingOrders} 笔等待订单。账户仍保持启用，已有{" "}
           {target.stats.openPositions} 个仓位继续接受止盈止损和风控管理。
         </p>
         <div>
-          <button onClick={onClose}>取消</button>
+          <button disabled={busy} onClick={onClose}>取消</button>
           <button
             className="danger-btn"
             disabled={busy}
@@ -149,6 +135,6 @@ export function AccountPauseDialog({
           </button>
         </div>
       </div>
-    </div>
+    </ActionDialog>
   );
 }

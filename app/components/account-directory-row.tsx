@@ -27,7 +27,8 @@ type AccountDirectoryRowProps = {
 function credentialStatus(credential?: ExchangeCredential) {
   if (!credential) return "未配置";
   if (credentialVerifiedRecently(credential)) {
-    if (credential.exchange === "KRAKEN_FUTURES") return "已校验 · 读取权限";
+    if (credential.exchange === "KRAKEN_FUTURES") return "已校验 · Kraken Flex";
+    if (credential.exchange === "BINANCE_SPOT") return "已校验 · 现货";
     return `已校验 · ${credential.positionMode === "HEDGE" ? "双向" : "单向"} · ${credential.liveTradingEnabled ? "实盘授权已启用" : "实盘授权未启用"}`;
   }
   if (credential.connectionStatus === "FAILED") return "校验失败";
@@ -58,8 +59,9 @@ export function AccountDirectoryRow({
   onToggleAvailability,
   onDelete,
 }: AccountDirectoryRowProps) {
-  const kraken = (credential?.exchange ?? account.exchange) === "KRAKEN_FUTURES";
-  const funding = credential && !kraken ? accountFundingSnapshot(credential) : null;
+  const exchange = credential?.exchange ?? account.exchange;
+  const kraken = exchange === "KRAKEN_FUTURES";
+  const funding = credential && exchange === "BINANCE_USDM" ? accountFundingSnapshot(credential) : null;
   const hasLiveBalance = Boolean(funding?.complete);
   const isMainAccount = account.accountType === "MAIN";
 
@@ -73,13 +75,15 @@ export function AccountDirectoryRow({
         </span>
       </td>
       <td>
-        {kraken ? <>Kraken Pro<small>合约 Flex</small></> : <>Binance<small>{credential?.exchange === "BINANCE_SPOT" ? "现货 Spot" : "USDⓈ-M 合约"}</small></>}
+        {kraken ? <>Kraken Pro<small>合约 Flex</small></> : <>Binance<small>{exchange === "BINANCE_SPOT" ? "现货 Spot" : "USDⓈ-M 合约"}</small></>}
       </td>
       <td>
         <input
           className="account-name-input"
-          value={account.operatorName || "管理员"}
-          disabled={!canManageAccount}
+          aria-label={account.accountId + " 运营账号"}
+          placeholder="管理员"
+          value={account.operatorName ?? ""}
+          disabled={!canManageAccount || accountBusy}
           onChange={(event) =>
             onChange({ ...account, operatorName: event.target.value })
           }
@@ -87,7 +91,7 @@ export function AccountDirectoryRow({
       </td>
       <td>
         <span
-          className={`source-tag ${account.isActive ? "auto" : "danger-source"}`}
+          className="trade-state" data-tone={account.isActive ? "ok" : "neutral"}
         >
           {account.isActive ? "已启用" : "已停用"}
         </span>
@@ -104,7 +108,11 @@ export function AccountDirectoryRow({
         )}
       </td>
       <td>
-        {kraken ? (credential?.totalMarginBalance != null && credential.availableBalance != null ?
+        {exchange === "BINANCE_SPOT" ? <>
+          {credential?.availableBalance != null ? "可用 " + formatBalance(credential.availableBalance) + " USDT" : "可用余额待同步"}
+          <small>只计 USDT，不折算其他资产</small>
+          <small>{credential?.balanceSyncedAt && new Date(credential.balanceSyncedAt).toLocaleString()}</small>
+        </> : kraken ? (credential?.totalMarginBalance != null && credential.availableBalance != null ?
           <>权益 {formatBalance(credential.totalMarginBalance)} USD
             <small>Flex USD {credential.flexUsd ?? "未返回"} · USDT {credential.flexUsdt ?? "未返回"}</small>
             <small>Cash USDT {credential.cashUsdt ?? "未返回"}</small>
@@ -116,11 +124,9 @@ export function AccountDirectoryRow({
           : "--"}
         <small>
           {hasLiveBalance
-            ? credential?.exchange === "BINANCE_SPOT"
-              ? `总资产 ${formatBalance(funding!.walletBalanceUsdt!)}（含非 USDT） · 可用 USDT ${formatBalance(funding!.availableToOpenUsdt!)}${funding!.fresh ? "" : " · 数据过期"}`
-              : `钱包 ${formatBalance(funding!.walletBalanceUsdt!)} · 可再开仓 ${formatBalance(funding!.availableToOpenUsdt!)} USDT${funding!.fresh ? "" : " · 数据过期"}`
+            ? `钱包 ${formatBalance(funding!.walletBalanceUsdt!)} · 可再开仓 ${formatBalance(funding!.availableToOpenUsdt!)} USDT${funding!.fresh ? "" : " · 数据过期"}`
             : credential
-              ? "请校验密钥以同步 Binance 合约余额"
+              ? "请校验密钥以同步 Binance 余额"
               : "配置并校验密钥后显示实盘余额"}
         </small>
         {hasLiveBalance ? <small>
@@ -162,9 +168,10 @@ export function AccountDirectoryRow({
       <td>
         <input
           className="account-name-input"
+          aria-label={account.accountId + " 备注"}
           value={account.note ?? ""}
           placeholder="填写备注"
-          disabled={!canManageAccount}
+          disabled={!canManageAccount || accountBusy}
           onChange={(event) => onChange({ ...account, note: event.target.value })}
         />
       </td>
@@ -172,14 +179,14 @@ export function AccountDirectoryRow({
         <div className="member-actions">
           <button
             className="text-action"
-            disabled={!canManageExchange}
+            disabled={!canManageExchange || credentialBusy || accountBusy || !account.isActive}
             onClick={() => onConfigureCredential(account.accountId, false)}
           >
             配置密钥
           </button>
           <button
             className="text-action"
-            disabled={credentialBusy || !canManageExchange}
+            disabled={credentialBusy || !canManageExchange || accountBusy}
             onClick={() => {
               if (credential) onVerifyCredential(credential);
               else onConfigureCredential(account.accountId, true);
@@ -200,10 +207,10 @@ export function AccountDirectoryRow({
               {credential.liveTradingEnabled ? "关闭实盘授权" : "启用实盘授权"}
             </button>
           )}
-          {credential && !kraken && (
+          {credential && exchange === "BINANCE_USDM" && (
             <button
               className="text-action"
-              disabled={credentialBusy || !canManageExchange}
+              disabled={credentialBusy || !canManageExchange || accountBusy}
               onClick={() => onChangePositionMode(credential)}
             >
               切换为{credential.positionMode === "HEDGE" ? "单向" : "双向"}
@@ -211,15 +218,15 @@ export function AccountDirectoryRow({
           )}
           <button
             className="text-action"
-            disabled={accountBusy}
+            disabled={accountBusy || !canManageAccount}
             onClick={() => onSave(account)}
           >
             保存
           </button>
-          {account.accountId !== "bys-main" && (
+          {!isMainAccount && account.accountId !== "bys-main" && (
             <button
               className="text-action danger-text"
-              disabled={accountBusy}
+              disabled={accountBusy || !canManageAccount}
               onClick={() => onDelete(account)}
             >
               删除

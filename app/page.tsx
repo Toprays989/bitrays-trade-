@@ -165,6 +165,8 @@ import {
 } from "./components/contract-pool-view";
 import { OrdersView } from "./components/orders-view";
 import { PositionsView } from "./components/positions-view";
+import { OperationsSummary } from "./components/operations-summary";
+import { ActionDialog, ManagementList } from "./components/management-controls";
 import { AccountDirectoryRow } from "./components/account-directory-row";
 import { TradingDesk } from "./components/trading-desk";
 import { KrakenOrderControls } from "./components/kraken-order-controls";
@@ -585,6 +587,7 @@ function WorkspacePage({
     }>;
   } | null>(null);
   const [preflightBusy, setPreflightBusy] = useState(false);
+  const [savingStrategy, setSavingStrategy] = useState<"draft" | "publish" | null>(null);
   const [automationBusy, setAutomationBusy] = useState(false);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
   const strategyLifecyclePolling = useRef(false);
@@ -3337,6 +3340,7 @@ function WorkspacePage({
       setToast("当前最低名义价值超过保证金额度与杠杆能够支持的上限，请先调整资金参数");
       return;
     }
+    setSavingStrategy(publishAfterSave ? "publish" : "draft");
     setAutomationBusy(true);
     try {
       const latestConfiguredStrategy = !creatingStrategy && configuredStrategy
@@ -3444,6 +3448,7 @@ function WorkspacePage({
     } catch (error) {
       setToast(error instanceof Error ? error.message : "策略创建失败");
     } finally {
+      setSavingStrategy(null);
       setAutomationBusy(false);
     }
   }
@@ -5295,8 +5300,18 @@ function WorkspacePage({
               </button>
             </div>
           </div>
+          <ManagementList
+            key={portfolioAccountFilter}
+            name="策略"
+            items={visibleConfiguredStrategies}
+            options={{ RUNNING: "运行中", PAUSED: "已暂停", BLOCKED: "已阻断", DRAFT: "有未发布草稿" }}
+            match={(strategy, status) => status === "DRAFT" ? !!strategy.hasUnpublishedDraft : strategy.status === status}
+            keywords={strategy => [strategy.displayName, strategy.name, "#" + strategy.id, strategy.accountId, tradingAccountNames[strategy.accountId], strategy.symbolScope, strategyTypeLabel(strategy.strategyType, strategy.config)].join(" ")}
+            placeholder="搜索策略名称、编号、账户或合约"
+          >
+          {rows => (
           <div className="strategy-cards">
-            {visibleConfiguredStrategies.map((strategy, index) => (
+            {rows.map((strategy, index) => (
               <article key={strategy.id}>
                 <div className="strategy-card-top">
                   <span
@@ -5333,6 +5348,7 @@ function WorkspacePage({
                   <label className="switch">
                     <input
                       type="checkbox"
+                      aria-label={`${strategy.name} · 策略运行开关`}
                       checked={strategy.status === "RUNNING"}
                       disabled={
                         !can("trade:strategy:edit") ||
@@ -5453,6 +5469,8 @@ function WorkspacePage({
               </article>
             ))}
           </div>
+          )}
+          </ManagementList>
           {visibleConfiguredStrategies.length === 0 && (
             <div className="empty">
               {configuredStrategies.length === 0
@@ -5462,17 +5480,12 @@ function WorkspacePage({
           )}
         </section>
         {deleteStrategyTarget && (
-          <div
-            className="modal-backdrop"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="delete-strategy-title"
-          >
+          <ActionDialog title="delete-strategy-title" busy={deleteStrategyBusy} cancel={() => setDeleteStrategyTarget(null)}>
             <div className="modal strategy-delete-modal">
               <span className="modal-icon">!</span>
               <h2 id="delete-strategy-title">确认删除策略？</h2>
               <p>
-                将永久删除 <b>{deleteStrategyTarget.name}</b> 及其参数版本、历史验证记录、运行日志、持仓分析证据和参数建议。
+                将永久删除 <b>{deleteStrategyTarget.name}</b>（#{deleteStrategyTarget.id} · {deleteStrategyTarget.accountId}） 及其参数版本、历史验证记录、运行日志、持仓分析证据和参数建议。
               </p>
               <p className="config-safety">
                 实盘订单与成交记录依法保留；若仍有执行中信号、挂单或持仓监控，系统会拒绝删除。删除操作仅保留一条安全审计记录，无法恢复。
@@ -5493,7 +5506,7 @@ function WorkspacePage({
                 </button>
               </div>
             </div>
-          </div>
+          </ActionDialog>
         )}
         {strategyExecutionPanelOpen && strategyExecutionTarget && (
           <section className="panel strategy-execution-panel">
@@ -7045,7 +7058,7 @@ function WorkspacePage({
                           : "做多、做空、双向共用同一模板；保存草稿不影响实盘，发布后新订单生效"}
                       </p>
                     </div>
-                    <button aria-label="关闭策略参数弹窗" onClick={closeStrategyConfigDialog}>
+                    <button aria-label="关闭策略参数弹窗" disabled={automationBusy} onClick={closeStrategyConfigDialog}>
                       ×
                     </button>
                   </div>
@@ -10214,7 +10227,7 @@ function WorkspacePage({
                   <div className="config-actions">
                     <button
                       onMouseDown={(event) => event.preventDefault()}
-                      onClick={closeStrategyConfigDialog}
+                      disabled={automationBusy} onClick={closeStrategyConfigDialog}
                     >
                       取消
                     </button>
@@ -10227,7 +10240,7 @@ function WorkspacePage({
                       }
                       onClick={() => void saveConfiguredStrategy(false)}
                     >
-                      {automationBusy ? "保存中…" : "仅保存草稿（不生效）"}
+                      {savingStrategy === "draft" ? "保存中…" : "仅保存草稿（不生效）"}
                     </button>
                     <button
                       className="primary-btn"
@@ -10239,7 +10252,7 @@ function WorkspacePage({
                       }
                       onClick={() => void saveConfiguredStrategy(true)}
                     >
-                      {automationBusy ? "发布中…" : "保存并立即生效"}
+                      {savingStrategy === "publish" ? "发布中…" : "保存并立即生效"}
                     </button>
                   </div>
                 </section>
@@ -10814,14 +10827,14 @@ function WorkspacePage({
                     (item) => item.accountType === "STRATEGY" && item.isActive,
                   ).length
                 }{" "}
-                个交易子账户
+                个已启用交易子账户
               </span>
               <button
                 className="primary-btn"
                 disabled={!can("sys:account:manage")}
                 onClick={() => setShowAddAccount(true)}
               >
-                ＋ 新增
+                ＋ 新增账户
               </button>
             </div>
           </div>
@@ -10830,7 +10843,7 @@ function WorkspacePage({
               <b>服务器实盘总控</b>
               <span>
                 {serverLiveTradingAllowed
-                  ? "已开启；策略是否执行只由策略卡片上的人工开关决定"
+                  ? "已开启，实际下单还需账户授权并通过风控检查"
                   : "已关闭；不会提交新的实盘开仓订单"}
               </span>
             </div>
@@ -10847,7 +10860,33 @@ function WorkspacePage({
               {serverLiveTradingAllowed ? "关闭服务器实盘" : "开启服务器实盘"}
             </button>
           </div>
-          <div className="data-table account-directory-table">
+          <ManagementList
+            name="账户"
+            items={[...tradingAccounts]
+                  .sort((a, b) =>
+                    a.accountType === b.accountType
+                      ? a.id - b.id
+                      : a.accountType === "MAIN"
+                        ? -1
+                        : 1,
+                  )}
+            options={{ ACTIVE: "已启用", INACTIVE: "已停用", UNBOUND: "未配置密钥", FAILED: "校验失败", LIVE: "已授权实盘" }}
+            placeholder="搜索账户名称、ID 或交易所"
+            keywords={account => {
+              const venue = exchangeCredentials.find(c => c.accountId === account.accountId)?.exchange ?? account.exchange;
+              return [account.name, account.accountId, venue, venue === "KRAKEN_FUTURES" ? "Kraken 合约" : venue === "BINANCE_SPOT" ? "币安 现货" : "币安 合约"].join(" ");
+            }}
+            match={(account, status) => {
+              const key = exchangeCredentials.find(c => c.accountId === account.accountId);
+              if (status === "ACTIVE") return account.isActive;
+              if (status === "INACTIVE") return !account.isActive;
+              if (status === "UNBOUND") return !key;
+              if (status === "FAILED") return key?.connectionStatus === "FAILED";
+              return account.accountType === "STRATEGY" && !!key?.liveTradingEnabled;
+            }}
+          >
+          {rows => (
+          <div className="data-table account-directory-table" tabIndex={0} role="region" aria-label="账户明细">
             <table>
               <thead>
                 <tr>
@@ -10863,15 +10902,7 @@ function WorkspacePage({
                 </tr>
               </thead>
               <tbody>
-                {[...tradingAccounts]
-                  .sort((a, b) =>
-                    a.accountType === b.accountType
-                      ? a.id - b.id
-                      : a.accountType === "MAIN"
-                        ? -1
-                        : 1,
-                  )
-                  .map((account) => {
+                {rows.map((account) => {
                     const credential = exchangeCredentials.find(
                       (item) => item.accountId === account.accountId,
                     );
@@ -10944,6 +10975,9 @@ function WorkspacePage({
               </tbody>
             </table>
           </div>
+          )}
+          </ManagementList>
+          {!tradingAccounts.length && <div className="empty">暂无账户</div>}
         </section>
         <AddTradingAccountDialog
           open={showAddAccount}
@@ -11002,12 +11036,7 @@ function WorkspacePage({
           onConfirm={() => void applyCredentialAction()}
         />
         {serverLiveControlAction && (
-          <div
-            className="modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="server-live-control-title"
-          >
+          <ActionDialog title="server-live-control-title" busy={serverLiveControlBusy} cancel={() => {setServerLiveControlAction(null); setServerLiveControlConfirmation("");}}>
             <div className="modal">
               <span className="modal-icon">!</span>
               <h2 id="server-live-control-title">
@@ -11025,10 +11054,11 @@ function WorkspacePage({
                 className="modal-confirm-input"
                 value={serverLiveControlConfirmation}
                 onChange={(event) => setServerLiveControlConfirmation(event.target.value)}
-                autoFocus
+                aria-label="输入确认文字" disabled={serverLiveControlBusy}
               />
               <div>
                 <button
+                  disabled={serverLiveControlBusy}
                   onClick={() => {
                     setServerLiveControlAction(null);
                     setServerLiveControlConfirmation("");
@@ -11041,11 +11071,11 @@ function WorkspacePage({
                   disabled={serverLiveControlBusy || serverLiveControlConfirmation !== (serverLiveControlAction === "ENABLE" ? "ENABLE SERVER LIVE" : "DISABLE SERVER LIVE")}
                   onClick={() => void applyServerLiveControl()}
                 >
-                  {serverLiveControlBusy ? "提交中…" : "确认"}
+                  {serverLiveControlBusy ? "提交中…" : serverLiveControlAction === "ENABLE" ? "确认开启实盘" : "确认关闭实盘"}
                 </button>
               </div>
             </div>
-          </div>
+          </ActionDialog>
         )}
         <AccountDisableDialog
           target={disableAccountTarget}
@@ -11915,6 +11945,7 @@ export default function Home() {
   );
   const [syncClock, setSyncClock] = useState(() => Date.now());
   const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [overviewFailed, setOverviewFailed] = useState(false);
   const [overviewBusy, setOverviewBusy] = useState(false);
   const [overviewAccountFilter, setOverviewAccountFilter] = useState("ALL");
   const [marketRefreshVersion, setMarketRefreshVersion] = useState(0);
@@ -12171,6 +12202,7 @@ export default function Home() {
 
   useEffect(() => {
     const focusSearch = (event: KeyboardEvent) => {
+      if (document.querySelector('[aria-modal="true"]') && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); return; }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (window.matchMedia("(max-width: 1100px)").matches)
@@ -12471,8 +12503,9 @@ export default function Home() {
       const result = (await readJsonResponse(response)) as OverviewData & {
         error?: string;
       };
-      if (!response.ok) throw new Error(result.error ?? "总览同步失败");
+      if (!response.ok || !result.operations) throw new Error(result.error ?? "总览同步失败");
       if (requestId !== overviewRequestRef.current) return;
+      setOverviewFailed(false);
       setOverview(result);
       setMarkets(result.markets ?? []);
       const syncedAt = Date.now();
@@ -12491,6 +12524,7 @@ export default function Home() {
         );
     } catch (error) {
       if (requestId === overviewRequestRef.current) {
+        setOverviewFailed(true);
         if (!background)
           setToast(
             error instanceof DOMException && error.name === "AbortError"
@@ -12674,7 +12708,7 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (!overview) return;
+    if (!overview && !overviewFailed) return;
     const refreshOverview = () => {
       if (document.visibilityState === "visible") void loadOverview(false, true);
     };
@@ -12684,7 +12718,7 @@ export default function Home() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshOverview);
     };
-  }, [Boolean(overview), overviewAccountFilter]);
+  }, [Boolean(overview), overviewAccountFilter, overviewFailed]);
 
   useEffect(() => {
     if (
@@ -13845,7 +13879,9 @@ export default function Home() {
                   <div>
                     <b>运营数据范围</b>
                     <small>
-                      {overview?.accountScope.mode === "SINGLE"
+                      {!overview || (overview.accountScope.accountId ?? "ALL") !== overviewAccountFilter
+                        ? "等待所选账户的数据"
+                        : overview.accountScope.mode === "SINGLE"
                         ? `${overview.accountScope.accountId} · ${overview.accountScope.name}`
                         : "全部交易子账户汇总；主账户不计入交易数据"}
                     </small>
@@ -13864,13 +13900,20 @@ export default function Home() {
                       <option value="ALL">全部账户</option>
                       {(overview?.accountOptions ?? []).map((account) => (
                         <option key={account.accountId} value={account.accountId}>
-                          {account.accountId} · {account.name}
+                          {account.accountId} · {account.name} · {account.venue === "KRAKEN_FUTURES" ? "Kraken 合约" : account.venue === "BINANCE_SPOT" ? "币安现货" : "币安合约"}
                           {account.isActive ? "" : "（已停用）"}
                         </option>
                       ))}
                     </select>
                   </label>
                 </section>
+                {overviewFailed && <p className="panel ops-notice" role="alert">总览同步失败，请刷新重试。{overview && "仅保留上次成功同步的同账户记录。"}</p>}
+                {!overview || (overview.accountScope.accountId ?? "ALL") !== overviewAccountFilter ? (
+                  <div className="panel management-empty" role="status">{overviewBusy ? "正在同步所选账户…" : "所选范围暂无可用快照"}</div>
+                ) : <>
+                <OperationsSummary data={overview} stale={overviewStale || overviewFailed} ageSeconds={overviewAgeSeconds ?? 0} />
+                {overview.operations.scopedVenues.includes("BINANCE_USDM") && <>
+                <div className="ops-heading"><h2>币安合约 · 策略与原人工下单</h2><small>按原实盘账本统计，金额单位 USDT</small></div>
                 <section
                   className={`panel overview-order-health ${overview?.orderHealth.status === "ATTENTION" ? "attention" : "healthy"}`}
                   aria-label="工作订单健康"
@@ -13954,14 +13997,14 @@ export default function Home() {
                       <small>按今日完整平仓交易</small>
                     </article>
                     <article className="overview-kpi-card profit-kpi">
-                      <span>今日盈利</span>
+                      <span>今日已实现盈亏</span>
                       <b className={overviewMetrics.todayRealizedPnl >= 0 ? "positive" : "negative"}>
                         {overviewMetrics.todayRealizedPnl >= 0 ? "+" : ""}{overviewMetrics.todayRealizedPnl.toFixed(2)}
                       </b>
                       <small>USDT · 已实现</small>
                     </article>
                     <article className="overview-kpi-card month-kpi">
-                      <span>本月盈利</span>
+                      <span>本月已实现盈亏</span>
                       <b className={overviewMetrics.monthRealizedPnl >= 0 ? "positive" : "negative"}>
                         {overviewMetrics.monthRealizedPnl >= 0 ? "+" : ""}{overviewMetrics.monthRealizedPnl.toFixed(2)}
                       </b>
@@ -14070,11 +14113,13 @@ export default function Home() {
                   </div>
                 </details>
 
-                <section className="overview-profit-funnel panel" aria-label="真实利润漏斗">
+                <details className="overview-collapsible panel">
+                  <summary>收益与费用明细 <small>已核对 {profitFunnel.exactNetRecords} 笔 · 待核对 {profitFunnel.pendingNetRecords} 笔</small></summary>
+                <section className="overview-profit-funnel" aria-label="收益与费用核对">
                   <div className="overview-profit-funnel-head">
                     <div>
                       <span className="overview-module-kicker">PROFIT FUNNEL</span>
-                      <h2>真实利润漏斗</h2>
+                      <h2>收益与费用核对</h2>
                       <small>系统记录期内，将已平仓结果与当前持仓浮盈亏放在同一条线上观察</small>
                     </div>
                     <div className={`profit-funnel-basis ${profitFunnel.resultBasis.toLowerCase()}`}>
@@ -14152,7 +14197,10 @@ export default function Home() {
                   </div>
                 </section>
 
-                <section className="overview-account-breakdown panel" aria-label="交易子账户资产明细">
+                </details>
+                <details className="overview-collapsible panel">
+                <summary>币安合约账户明细 <small>已同步 {overviewMetrics.freshAccountCount} / {overviewMetrics.eligibleAccountCount} 个账户</small></summary>
+                <section className="overview-account-breakdown" aria-label="交易子账户资产明细">
                     <div className="overview-account-breakdown-head">
                       <div>
                         <span>交易子账户资产</span>
@@ -14196,6 +14244,7 @@ export default function Home() {
                     </div> : <div className="overview-account-balance-empty">暂无已启用、已验证并允许实盘交易的子账户；主账户不参与下单和资金汇总。</div>}
                   </section>
 
+                </details>
                 <section className="overview-live-grid">
                   <article className="panel overview-live-module position-module">
                     <div className="overview-module-head">
@@ -14318,9 +14367,10 @@ export default function Home() {
                   </article>
                 </section>
 
+                </>}
                 <section className="overview-system-strip panel">
                   <div>
-                    <span>交易系统权重</span>
+                    <span>币安 API 权重 · 全站</span>
                     <b>{overview?.rateLimit?.projectUsedWeight ?? overview?.rateLimit?.usedWeight ?? 0} / {overview?.rateLimit?.limitWeight ?? 800}</b>
                   </div>
                   <div className="progress"><i style={{ width: `${weightPercent}%` }}></i></div>
@@ -14468,7 +14518,7 @@ export default function Home() {
                   <article className="panel event-panel">
                     <div className="panel-head">
                       <div>
-                        <h2>系统动态</h2>
+                        <h2>系统动态 · 当前用户</h2>
                         <p>最近持久化的关键审计事件</p>
                       </div>
                       {canOpenPage("system") && (
@@ -14516,33 +14566,18 @@ export default function Home() {
                       <span>下单限制来源</span>
                       <b>当前策略版本</b>
                     </div>
-                    <div className="threshold">
-                      <i
-                        style={{
-                          width: "100%",
-                        }}
-                      ></i>
-                      <em
-                        style={{
-                          left: "100%",
-                        }}
-                      ></em>
-                    </div>
+                    <p>如需平仓，请前往仓位管理逐笔核对并确认。</p>
                     <div className="safety-actions">
                       {canOpenPage("system") && (
                         <button onClick={() => setActive("system")}>
                           查看审计记录
                         </button>
                       )}
-                      <button
-                        className="danger-btn"
-                    onClick={() => setToast("专用实盘全平通道尚未启用，请在仓位管理逐笔确认平仓")}
-                      >
-                        紧急全部平仓
-                      </button>
+                      {canOpenPage("position") && <button onClick={() => setActive("position")}>前往仓位管理</button>}
                     </div>
                   </article>
                 </section>
+                </>}
               </>
             )}
             <WorkspacePage

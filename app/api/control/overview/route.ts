@@ -1,4 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, like, lt, or, sql } from "drizzle-orm";
+import { env } from "cloudflare:workers";
+import { summarizeBalances, summarizeDesk } from "../../../../lib/operations-overview";
+import type { Job } from "../../../../lib/desk-plan";
 import { getDb } from "../../../../db";
 import {
   contractSymbols,
@@ -171,6 +174,7 @@ export async function GET(request: Request) {
       name: account.name,
       isActive: account.isActive,
       executionMode: account.executionMode,
+      venue: credentials.find(c => c.accountId === account.accountId)?.exchange ?? account.exchange ?? "BINANCE_USDM",
     }))
     .sort((left, right) => left.accountId.localeCompare(right.accountId));
   if (
@@ -196,6 +200,32 @@ export async function GET(request: Request) {
       credential.liveTradingEnabled,
     );
   });
+  const scopedIds = new Set(accountOptions.filter(a=>accountMatches(a.accountId)).map(a=>a.accountId));
+
+  const scopedVenues = [...new Set(accountOptions.filter(a=>scopedIds.has(a.accountId)).map(a=>a.venue))];
+  const deskAllowed = user.permissions.includes("trade:manual:create");
+  let deskActivity: ReturnType<typeof summarizeDesk> | null = null;
+  let deskLimited = false;
+  let deskOnline: boolean | null = null;
+  if (deskAllowed) {
+    try {
+      const [plans, pulse] = await Promise.all([
+        env.DB.prepare("SELECT id,config,state,active FROM desk_plans WHERE owner=? ORDER BY active DESC,updated DESC LIMIT 201")
+          .bind(user.email).all<{id:string;config:string;state:string;active:number}>(),
+        env.DB.prepare("SELECT seen FROM desk_heartbeat WHERE id=1").first<{seen:number}>(),
+      ]);
+      const jobs = plans.results.slice(0,200).map(r=>({
+        id:r.id, config:JSON.parse(r.config) as Job["config"], state:JSON.parse(r.state) as Job["state"],active:r.active===1,revision:0,
+      }));
+      deskLimited = plans.results.length>200 || jobs.some(j=>j.state.history?.length>=100);
+      deskActivity = summarizeDesk(jobs, scopedIds, Date.now());
+      deskOnline = !!pulse && Date.now() - pulse.seen < 20000;
+    } catch {
+      // Keep the main dashboard available without reporting a false empty ledger.
+      deskActivity = null;
+    }
+  }
+  const futuresCredentials = eligibleCredentials.filter(c=>c.exchange==="BINANCE_USDM");
   const accountBalances: Array<{
     accountId: string;
     name: string;
@@ -209,8 +239,8 @@ export async function GET(request: Request) {
     status: "FRESH" | "STALE" | "ERROR";
     error: string | null;
   }> = [];
-  for (let index = 0; index < eligibleCredentials.length; index += 3) {
-    const batch = eligibleCredentials.slice(index, index + 3);
+  for (let index = 0; index < futuresCredentials.length; index += 3) {
+    const batch = futuresCredentials.slice(index, index + 3);
     accountBalances.push(...await Promise.all(batch.map(async (credential) => {
       const funding = accountFundingSnapshot(credential);
       return {
@@ -1117,6 +1147,7 @@ export async function GET(request: Request) {
         }
       : { mode: "ALL" as const, accountId: null, name: "全部账户" },
     accountOptions,
+    operations: { marketBalances: summarizeBalances(eligibleCredentials,Date.now()), scopedVenues, deskAllowed, deskActivity, deskLimited, deskOnline },
     metrics: {
       realizedPnl,
       unrealizedPnl,
