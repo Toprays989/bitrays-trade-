@@ -15,6 +15,7 @@ import {
   type Plan,
   type Band,
 } from "../../lib/desk-plan";
+import {deskGross} from "../../lib/desk-ledger";
 import { contractMatches } from "../../lib/desk-catalog";
 import "./trading-desk.css";
 
@@ -1024,6 +1025,7 @@ export function TradingDesk({
             <tbody>
               {list.map((job) => {
                 const { config: p, state: s, id } = job;
+                const realized=deskGross(job);
                 const other = grid && s.paused && !s.done && !s.leg && !s.ticket
                   ? jobs.find(x=>x.active && x.id!==id && x.config.accountId===p.accountId && x.config.symbol===p.symbol && !shareable(p,x))
                   : undefined;
@@ -1052,7 +1054,7 @@ export function TradingDesk({
                     >
                       {status(s)}
                     </span>
-                    {p.venue==="KRAKEN_FUTURES" && s.realizedGross!=null && <small className={s.realizedGross>0?"position-gain":s.realizedGross<0?"position-loss":""}>已实现毛盈亏 {s.realizedGross} USD</small>}
+                    {p.venue==="KRAKEN_FUTURES" && realized!=null && <small className={realized>0?"position-gain":realized<0?"position-loss":""}>已实现毛盈亏 {realized} USD</small>}
                     {s.leg && (
                       <small>
                         {s.leg.side === "LONG" ? "多" : "空"} · 剩余{" "}

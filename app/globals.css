@@ -12523,3 +12523,5 @@ nav::-webkit-scrollbar-thumb {
 
 .position-gain, .live-position-panel .position-gain :is(b,small) { color: #079455 !important; }
 .position-loss, .live-position-panel .position-loss :is(b,small) { color: #e23b46 !important; }
+.position-history-page .positive {color:#079455!important}
+.position-history-page .negative {color:#e23b46!important}

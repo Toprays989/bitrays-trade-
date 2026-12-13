@@ -1,5 +1,6 @@
 "use client";
 
+import {deskGross} from "../../lib/desk-ledger";
 import { PositionTableHead } from "./position-table-head";
 import { rounded, targets, type Job } from "../../lib/desk-plan";
 import { useState, useCallback, useRef, useEffect } from "react";
@@ -233,6 +234,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
                       const p = job?.config,
                         s = job?.state,
                         l = s?.leg;
+                      const realized=job?deskGross(job):undefined;
                       const matched =
                         l &&
                         total === position.size &&
@@ -319,14 +321,14 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
                             {s && (
                               <small
                                 className={
-                                  !s.realizedGross
+                                  !realized
                                     ? ""
-                                    : s.realizedGross > 0
+                                    : realized > 0
                                       ? "position-gain"
                                       : "position-loss"
                                 }
                               >
-                                已实现毛盈亏 {s.realizedGross ?? 0} USD
+                                已实现毛盈亏 {realized ?? "—"} USD
                               </small>
                             )}
                             <br />

@@ -10674,6 +10674,7 @@ function WorkspacePage({
   if (active === "position")
     return (
       <PositionsView
+        deskLive={executionEnvironment==="LIVE"}
         krakenAccounts={executionEnvironment === "LIVE" ? exchangeCredentials.filter(c =>
           c.exchange === "KRAKEN_FUTURES" && c.connectionStatus === "VERIFIED" &&
           tradingAccounts.some(a => a.accountId === c.accountId && a.isActive)
@@ -10739,6 +10740,7 @@ function WorkspacePage({
   if (active === "profit")
     return (
       <ProfitView
+        deskLive={executionEnvironment==="LIVE"}
         livePositionReductions={livePositionReductions}
         livePositions={livePositions}
         tradingAccounts={tradingAccounts}
@@ -10761,6 +10763,7 @@ function WorkspacePage({
   if (active === "orders")
     return (
       <OrdersView
+        deskLive={executionEnvironment==="LIVE"}
         liveOrders={liveOrders}
         strategyNames={Object.fromEntries(
           configuredStrategies.map((strategy) => [strategy.id, strategy.name]),

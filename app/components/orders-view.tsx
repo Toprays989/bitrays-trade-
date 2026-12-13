@@ -1,5 +1,6 @@
 "use client";
 
+import { DeskLedger } from "./desk-ledger";
 import { useState, type ReactNode } from "react";
 import type { LiveOrderEvent } from "../client/workspace-model";
 import {
@@ -11,6 +12,7 @@ import { formatCompactDecimal } from "../client/display-number";
 type OrdersViewProps = {
   liveOrders: LiveOrderEvent[];
   strategyNames: Record<number, string>;
+  deskLive?:boolean;
   portfolioAccountFilter: string;
   orderStatus: string;
   orderDateRange: string;
@@ -32,6 +34,7 @@ type OrdersViewProps = {
 export function OrdersView({
   liveOrders,
   strategyNames,
+  deskLive,
   portfolioAccountFilter,
   orderStatus,
   orderDateRange,
@@ -99,6 +102,7 @@ export function OrdersView({
               : "已接受";
     return (
       <div className="work-page">
+      {deskLive && <DeskLedger kind="orders" account={portfolioAccountFilter} filter={accountFilterControl} />}
         <section className="panel control-panel">
           <div className="panel-head">
             <div>

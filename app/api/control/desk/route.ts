@@ -73,7 +73,9 @@ export async function GET(req: Request) {
       return reply({ rule: await deskRule(venue, symbol) });
     }
     const rows = await env.DB.prepare(
-      "SELECT * FROM desk_plans WHERE owner=? AND deleted=0 ORDER BY active DESC,updated DESC LIMIT 200",
+      params.has("ledger")
+        ? "SELECT * FROM desk_plans WHERE owner=? ORDER BY active DESC,updated DESC LIMIT 200"
+        : "SELECT * FROM desk_plans WHERE owner=? AND deleted=0 ORDER BY active DESC,updated DESC LIMIT 200",
     )
       .bind(user.email)
       .all<Row>();
@@ -208,7 +210,13 @@ export async function POST(req: Request) {
             JSON.stringify(p),
             JSON.stringify({
               ...state,
-              history: s.history,
+              history: s.history.map((h) => ({
+                ...h,
+                accountId: h.accountId ?? current?.config.accountId,
+                venue: h.venue ?? current?.config.venue,
+                symbol: h.symbol ?? current?.config.symbol,
+                planName: h.planName ?? current?.config.name,
+              })),
               realizedGross:
                 p.accountId === current?.config.accountId &&
                 p.symbol === current.config.symbol

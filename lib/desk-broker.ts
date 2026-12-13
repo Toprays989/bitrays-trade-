@@ -358,6 +358,65 @@ export async function manageNative(
       !open.some((x) => x.orderId && x.orderId === o.exchangeId) &&
       o.filled !== o.size,
   );
+  if (
+    !positions.length ||
+    (l && positions[0].size !== l.left) ||
+    missing.length
+  ) {
+    const { fills } = (await readResource(
+      { ...keys, reader: relay },
+      "fills",
+    )) as {
+      fills: {
+        order_id: string;
+        symbol: string;
+        fill_id: string;
+        size: number;
+        price: number;
+      }[];
+    };
+    for (const o of n.orders) {
+      if (!o.exchangeId) continue;
+      const trades = [
+        ...new Map(
+          fills
+            .filter(
+              (f) =>
+                f.fill_id &&
+                f.order_id === o.exchangeId &&
+                f.symbol === p.symbol &&
+                f.price > 0 &&
+                f.size > 0,
+            )
+            .map((f) => [f.fill_id, f]),
+        ).values(),
+      ];
+      const size = rounded(trades.reduce((a, f) => a + f.size, 0));
+      if (!size || size > o.size) continue;
+      const price = trades.reduce((a, f) => a + f.size * f.price, 0) / size;
+      const previous = s.history.find((h) => h.id === o.id);
+      if (previous && previous.size >= size) continue;
+      s.history = [
+        {
+          id: o.id,
+          exchangeId: o.exchangeId,
+          basis: n.basis,
+          accountId: p.accountId,
+          venue: p.venue,
+          symbol: p.symbol,
+          planName: p.name,
+          purpose: o.kind === "stp" ? "原生止损" : "原生止盈",
+          time: Date.now(),
+          size,
+          price,
+          side: n.side,
+          close: true,
+          status: size === o.size ? "FILLED" : "部分成交",
+        },
+        ...s.history.filter((h) => h.id !== o.id),
+      ].slice(0, 100);
+    }
+  }
   if (!positions.length) {
     n.status = "平仓后清理保护单";
     for (const x of owned) {
@@ -395,34 +454,9 @@ export async function manageNative(
   );
   const pos = positions[0];
   if (pos.size !== l.left || missing.length) {
-    const { fills } = (await readResource(
-      { ...keys, reader: relay },
-      "fills",
-    )) as {
-      fills: {
-        order_id: string;
-        symbol: string;
-        size: number;
-        price: number;
-        fill_id: string;
-      }[];
-    };
-    const totals = n.orders.map((o) => {
-      if (!o.exchangeId) return 0;
-      const rows = [
-        ...new Map(
-          fills
-            .filter(
-              (f) =>
-                f.symbol === p.symbol &&
-                f.order_id === o.exchangeId &&
-                f.fill_id,
-            )
-            .map((f) => [f.fill_id, f]),
-        ).values(),
-      ];
-      return rounded(rows.reduce((a, b) => a + b.size, 0));
-    });
+    const totals = n.orders.map(
+      (o) => s.history.find((h) => h.id === o.id)?.size ?? 0,
+    );
     check(
       totals.every(
         (v, i) => v >= (n.orders[i].filled ?? 0) && v <= n.orders[i].size,

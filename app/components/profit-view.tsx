@@ -1,5 +1,6 @@
 "use client";
 
+import { DeskLedger } from "./desk-ledger";
 import { useMemo, useState, type ReactNode } from "react";
 import {
   liveReductionAccounting,
@@ -35,6 +36,7 @@ type ProfitViewProps = {
   strategyNames: Record<number, string>;
   tradingAccounts: TradingAccount[];
   exchangeCredentials: ExchangeCredential[];
+  deskLive?:boolean;
   portfolioAccountFilter: string;
   accountFilterControl: ReactNode;
   positionsBusy: boolean;
@@ -49,6 +51,7 @@ export function ProfitView({
   strategyNames,
   tradingAccounts,
   exchangeCredentials,
+  deskLive,
   portfolioAccountFilter,
   accountFilterControl,
   positionsBusy,
@@ -170,6 +173,7 @@ export function ProfitView({
 
   return (
     <div className="work-page position-history-page">
+      {deskLive && <DeskLedger kind="profit" account={portfolioAccountFilter} filter={accountFilterControl} />}
       <section className="panel position-account-summary">
         <div className="position-account-name">
           <span>资金账户</span>

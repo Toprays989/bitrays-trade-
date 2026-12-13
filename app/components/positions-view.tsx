@@ -1,5 +1,6 @@
 "use client";
 
+import { DeskLedger } from "./desk-ledger";
 import { PositionTableHead } from "./position-table-head";
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { summarizePositionExposure } from "../../lib/position-exposure";
@@ -72,6 +73,7 @@ type PositionsViewProps = {
   livePositions: LivePosition[];
   positionsLoaded: boolean;
   strategyNames: Record<number, string>;
+  deskLive?:boolean;
   portfolioAccountFilter: string;
   accountFilterControl: ReactNode;
   positionsBusy: boolean;
@@ -242,6 +244,7 @@ export function PositionsView({
   livePositions,
   positionsLoaded,
   strategyNames,
+  deskLive,
   portfolioAccountFilter,
   accountFilterControl,
   positionsBusy,
@@ -344,6 +347,7 @@ export function PositionsView({
 
   return (
       <div className="work-page">
+      {deskLive && <DeskLedger kind="positions" account={portfolioAccountFilter} filter={accountFilterControl} />}
         {krakenAccounts.filter(id => portfolioAccountFilter === "ALL" || portfolioAccountFilter === id)
           .map(id => <KrakenFuturesSnapshot key={id} accountId={id} />)}
         <section className="panel control-panel live-position-panel">

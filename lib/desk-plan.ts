@@ -94,6 +94,13 @@ export type State = {
   previous?: number;
   observed?: number;
   history: {
+    exchangeId?: string;
+    basis?: number;
+    purpose?: string;
+    accountId?: string;
+    venue?: Plan["venue"];
+    symbol?: string;
+    planName?: string;
     id: string;
     time: number;
     size: number;
@@ -419,6 +426,21 @@ export function settle(
   s.history = [
     {
       id: t.id,
+      exchangeId: t.exchangeId,
+      basis: t.close ? s.leg?.price : undefined,
+      purpose: t.close
+        ? s.forceClose
+          ? "手动平仓"
+          : t.key === "TP"
+            ? "止盈"
+            : "止损"
+        : t.key === "ADD"
+          ? "加仓"
+          : "开仓",
+      accountId: p.accountId,
+      venue: p.venue,
+      symbol: p.symbol,
+      planName: p.name,
       time: Date.now(),
       size: filled,
       price,

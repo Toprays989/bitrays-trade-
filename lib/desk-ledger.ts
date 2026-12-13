@@ -1,0 +1,122 @@
+import type { Job } from "./desk-plan";
+
+export function deskGross(job: Job) {
+  const closed = deskLedger(job, Date.now()).orders.filter(
+    (o) => o.settled && o.close && o.size > 0,
+  );
+  if (closed.some((o) => o.gross == null)) return undefined;
+  return Number(closed.reduce((sum, o) => sum + (o.gross ?? 0), 0).toFixed(10));
+}
+export function deskLedger(job: Job, now: number) {
+  const { config: p, state: s } = job;
+  const events = [...s.history].reverse();
+  let quantity = 0,
+    average = 0;
+  const base = {
+    accountId: p.accountId,
+    symbol: p.symbol,
+    venue: p.venue,
+    planName: p.name,
+    mode: p.mode,
+    plan: job.id,
+  };
+  const orders = events.map((e) => {
+    const basis =
+      e.basis ??
+      (e.close && quantity >= e.size - 1e-10 && average > 0
+        ? average
+        : undefined);
+    const gross =
+      e.close && basis && e.size > 0 && e.price > 0
+        ? (e.price - basis) * e.size * (e.side === "LONG" ? 1 : -1)
+        : undefined;
+    if (e.size > 0 && e.price > 0) {
+      if (e.close) {
+        quantity = Math.max(0, quantity - e.size);
+        if (quantity < 1e-10) quantity = average = 0;
+      } else {
+        average = (average * quantity + e.size * e.price) / (quantity + e.size);
+        quantity += e.size;
+      }
+    }
+    return {
+      ...base,
+      ...e,
+      settled: true,
+      basis,
+      gross,
+      purpose: e.purpose ?? (e.close ? "平仓" : "开仓"),
+      trigger: undefined as number | undefined,
+    };
+  });
+  const t = s.ticket;
+  if (t)
+    orders.push({
+      ...base,
+      settled: false,
+      id: t.id,
+      exchangeId: t.exchangeId,
+      time: t.sent,
+      size: t.size,
+      price: t.limit ?? 0,
+      side: t.side,
+      close: t.close,
+      status: s.error
+        ? "待核对"
+        : t.cancel
+          ? "撤单中"
+          : t.filled
+            ? "部分成交"
+            : "待回报",
+      purpose: t.close ? "平仓" : t.key === "ADD" ? "加仓" : "开仓",
+      gross: undefined,
+      basis: undefined,
+      trigger: undefined,
+    });
+  if (s.native)
+    for (const o of s.native.orders) {
+      if (orders.some((e) => e.id === o.id)) continue;
+      orders.push({
+        ...base,
+        settled: false,
+        id: o.id,
+        exchangeId: o.exchangeId,
+        time: o.sent ?? 0,
+        size: o.size,
+        price: 0,
+        side: s.native.side,
+        close: true,
+        status: s.error
+          ? "待核对"
+          : o.filled === o.size
+            ? "已成交"
+            : o.filled
+              ? "部分成交"
+              : o.exchangeId
+                ? "已受理"
+                : o.sent
+                  ? "待回报"
+                  : "待提交",
+        purpose: o.kind === "stp" ? "原生止损" : "原生止盈",
+        gross: undefined,
+        basis: s.native.basis,
+        trigger: o.trigger,
+      });
+    }
+  const l = s.leg,
+    mark =
+      s.observed && Math.abs(now - s.observed) < 20000 ? s.previous : undefined;
+  const position = l
+    ? {
+        ...base,
+        ...l,
+        mark,
+        gross:
+          mark === undefined
+            ? undefined
+            : (mark - l.price) * l.left * (l.side === "LONG" ? 1 : -1),
+        error: s.error,
+      }
+    : undefined;
+  return { position, orders };
+}
