@@ -15,6 +15,7 @@ import {
   type Plan,
   type Band,
 } from "../../lib/desk-plan";
+import { contractMatches } from "../../lib/desk-catalog";
 import "./trading-desk.css";
 
 const venues = {
@@ -214,6 +215,38 @@ export function TradingDesk({
     symbol = form.symbol,
     spot = venue === "BINANCE_SPOT",
     usd = venue === "KRAKEN_FUTURES";
+  const [contracts, setContracts] = useState<{symbol:string;price:number}[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  useEffect(() => {
+    if (!open || !usd || !form.credentialId) return;
+    let alive = true;
+    async function load() {
+      try {
+        const data = await api<{contracts: typeof contracts}>("?venue=KRAKEN_FUTURES&catalog=1");
+        if (alive) {
+          setContracts(data.contracts);
+          setCatalogError("");
+        }
+      } catch (e) {
+        if (alive) setCatalogError((e as Error).message);
+      }
+    }
+    void load();
+    const timer = setInterval(load, 60000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [open, usd, form.credentialId, version, refresh]);
+  const searching = usd && !/^PF_[A-Z0-9]+USD$/.test(symbol);
+  const matches = usd ? contractMatches(contracts, symbol) : [];
+  function chooseSymbol(value: string) {
+    setRule(undefined);
+    setBars([]);
+    setQuoteError("");
+    change({
+      symbol: value.toUpperCase().trim(), quantity: 0, price: 0,
+      LONG: { ...form.LONG, low: 0, high: 0 },
+      SHORT: { ...form.SHORT, low: 0, high: 0 },
+    });
+  }
   const c = choices.find((x) => x.id === form.credentialId);
   const first = choices[0];
   const q = rule?.symbol === symbol ? rule : undefined;
@@ -255,7 +288,7 @@ export function TradingDesk({
     };
   }, [refresh, version]);
   useEffect(() => {
-    if (!open || !symbol || !form.credentialId) return;
+    if (!open || !symbol || !form.credentialId || searching) return;
     let alive = true,
       loading = false;
     const path = "?" + new URLSearchParams({ venue, symbol });
@@ -298,7 +331,7 @@ export function TradingDesk({
         loading = false;
       }
     }
-    const timer = setInterval(poll, venue === "BINANCE_USDM" ? 4000 : 10000);
+    const timer = setInterval(poll, venue === "BINANCE_SPOT" ? 10000 : 4000);
     const start = setTimeout(() => void poll(), 250);
     const history = () =>
       api<{ bars: Bar[] }>(path + "&chart=1")
@@ -311,14 +344,14 @@ export function TradingDesk({
     if (!grid) void history();
     const interval = setInterval(() => {
       if (!grid) void history();
-    }, 60000);
+    }, usd ? 10000 : 60000);
     return () => {
       alive = false;
       clearTimeout(start);
       clearInterval(timer);
       clearInterval(interval);
     };
-  }, [symbol, venue, open, grid, form.credentialId, version, refresh]);
+  }, [symbol, venue, open, grid, form.credentialId, version, refresh, searching, usd]);
   function reset(p: Plan, job?: Job) {
     setRule(undefined);
     setBars([]);
@@ -423,28 +456,31 @@ export function TradingDesk({
         <input
           list="td-symbols"
           value={symbol}
-          placeholder={usd ? "PF_XBTUSD" : "BTCUSDT"}
-          onChange={(e) => {
-            setRule(undefined);
-            setBars([]);
-            change({
-              symbol: e.target.value.toUpperCase().trim(),
-              quantity: 0,
-              price: 0,
-              LONG: { ...form.LONG, high: 0 },
-              SHORT: { ...form.SHORT, high: 0 },
-            });
+          placeholder={usd ? "搜索 AAVE 或 PF_AAVEUSD" : "BTCUSDT"}
+          onChange={(e) => chooseSymbol(e.target.value)}
+          onKeyDown={(e) => {
+            if (searching && e.key === "Enter") {
+              e.preventDefault();
+              if (matches.length === 1) chooseSymbol(matches[0].symbol);
+            }
           }}
         />
+        {usd && <small>{catalogError || (contracts.length ? "Kraken · " + contracts.length + " 个可交易合约" : "正在加载 Kraken 合约…")}</small>}
       </label>
       <datalist id="td-symbols">
-        {(usd
-          ? ["PF_XBTUSD", "PF_ETHUSD", "PF_SOLUSD", "PF_XRPUSD", "PF_DOGEUSD"]
-          : symbols
-        ).map((x) => (
+        {(usd ? contracts.map(x => x.symbol) : symbols).map((x) => (
           <option key={x} value={x} />
         ))}
       </datalist>
+      {searching && symbol && contracts.length > 0 && (
+        <div className="td-matches">
+          {matches.length ? matches.slice(0, 8).map(x => (
+            <button type="button" key={x.symbol} onClick={() => chooseSymbol(x.symbol)}>
+              {x.symbol} · {rounded(x.price)} USD
+            </button>
+          )) : "没有匹配的可交易合约"}
+        </div>
+      )}
       <label>
         账户
         <select
@@ -855,7 +891,7 @@ export function TradingDesk({
           <div className="td-fields">
             {[
               ["合约 / 交易对", symbol],
-              ["最新价格", fmt(q?.price)],
+              [usd ? "标记价格" : "最新价格", fmt(q?.price)],
               ["24 小时最高 / 最低", fmt(q?.high) + " / " + fmt(q?.low)],
               ["最小下单量", fmt(min)],
             ].map(([a, b]) => (
@@ -868,7 +904,7 @@ export function TradingDesk({
           <h3>今日 30 分钟走势</h3>
           {chart.length ? (
             <>
-              <p>橙线 · 收盘价　绿线 · 持仓价值　蓝柱 · 成交量</p>
+              <p>橙线 · 收盘价　{!usd && "绿线 · 持仓价值　"}蓝柱 · 成交量</p>
               <svg
                 role="img"
                 aria-label="今日三十分钟行情"

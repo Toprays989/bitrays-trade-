@@ -1,3 +1,4 @@
+import { krakenContracts } from "./desk-catalog";
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { getDb } from "../db";
@@ -18,13 +19,26 @@ export function krakenTransport() {
   check(service, "未配置 Kraken 服务端连接");
   return service.fetch.bind(service);
 }
-async function publicData(resource: "instruments" | "tickers") {
+async function publicData(
+  resource: "instruments" | "tickers",
+  symbol?: string,
+  chart = false,
+) {
   const response = await krakenTransport()(
     "https://futures.kraken.com/derivatives/api/v3/" + resource,
-    { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10000) },
+    {
+      method: "GET",
+      headers: symbol
+        ? { "x-desk-symbol": symbol, "x-desk-chart": chart ? "1" : "0" }
+        : {},
+      redirect: "manual",
+      signal: AbortSignal.timeout(10000),
+    },
   );
   check(response.ok, "Kraken 行情服务不可用");
   const data = (await response.json()) as {
+    time?: number;
+    bars?: unknown[];
     result: string;
     instruments: Instrument[];
     tickers: {
@@ -36,8 +50,24 @@ async function publicData(resource: "instruments" | "tickers") {
       suspended: boolean;
     }[];
   };
-  check(data.result === "success", "Kraken 行情异常");
+  check(
+    chart ? Array.isArray(data.bars) : data.result === "success",
+    "Kraken 行情异常",
+  );
   return data;
+}
+export async function krakenBars(symbol: string) {
+  check(/^PF_[A-Z0-9]+USD$/.test(symbol), "合约代码无效");
+  return (await publicData("tickers", symbol, true)).bars;
+}
+export async function krakenCatalog() {
+  const [a, b] = await Promise.all([
+    publicData("instruments"),
+    publicData("tickers"),
+  ]);
+  const rows = krakenContracts(a.instruments, b.tickers);
+  check(rows.length, "Kraken 暂无可交易合约，请刷新重试");
+  return rows;
 }
 export async function deskRule(
   venue: AccountExchange,
@@ -52,25 +82,18 @@ export async function deskRule(
     check(/^PF_[A-Z0-9]+USD$/.test(symbol), "仅支持 Kraken USD 线性永续合约");
     const [a, b] = await Promise.all([
       publicData("instruments"),
-      publicData("tickers"),
+      publicData("tickers", symbol),
     ]);
     const i = a.instruments.find((x) => x.symbol === symbol);
     const q = b.tickers.find((x) => x.symbol === symbol);
     check(
-      i &&
-        i.tradeable &&
-        !i.postOnly &&
-        i.contractSize === 1 &&
-        Number.isInteger(i.contractValueTradePrecision) &&
-        q &&
-        !q.suspended &&
-        q.markPrice > 0,
+      i && q && krakenContracts([i], [q]).length === 1,
       "Kraken 合约不可交易或缺少报价",
     );
     const step = 10 ** -i.contractValueTradePrecision;
     return {
       symbol,
-      time,
+      time: b.time ?? time,
       price: q.markPrice,
       high: q.high24h,
       low: q.low24h,

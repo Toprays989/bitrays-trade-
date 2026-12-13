@@ -3,7 +3,11 @@ import { requirePermission, isResponse } from "../shared";
 import { getSession } from "../../../../lib/app-auth";
 import { isSecureCredentialRequest } from "../../../../lib/credential-vault";
 import { isExchange } from "../../../../lib/account-exchange";
-import { deskRule } from "../../../../lib/desk-market";
+import {
+  deskRule,
+  krakenCatalog,
+  krakenBars,
+} from "../../../../lib/desk-market";
 import {
   authorize,
   heartbeat,
@@ -39,6 +43,10 @@ export async function GET(req: Request) {
   try {
     if (venue) {
       check(isExchange(venue), "交易所无效");
+      if (venue === "KRAKEN_FUTURES" && params.has("chart"))
+        return reply({ bars: await krakenBars(symbol) });
+      if (venue === "KRAKEN_FUTURES" && params.has("catalog"))
+        return reply({ contracts: await krakenCatalog() });
       if (
         params.has("chart") &&
         venue === "BINANCE_USDM" &&
@@ -80,27 +88,44 @@ export async function POST(req: Request) {
   )
     return reply({ error: "请从站内登录后操作" }, 403);
   try {
-    const { action, id, config, confirmation, revision,ticketId,legId,environment } =
-      (await req.json()) as {
-        action: string;
-        id: string;
-        config?: Plan;
-        confirmation?: string;
-        revision?: number;ticketId?:string;legId?:number;environment?:string;
-      };
+    const {
+      action,
+      id,
+      config,
+      confirmation,
+      revision,
+      ticketId,
+      legId,
+      environment,
+    } = (await req.json()) as {
+      action: string;
+      id: string;
+      config?: Plan;
+      confirmation?: string;
+      revision?: number;
+      ticketId?: string;
+      legId?: number;
+      environment?: string;
+    };
     check(typeof id === "string" && /^[a-f0-9-]{36}$/.test(id), "请求编号无效");
     const db = env.DB,
       now = Date.now();
-    check(environment==="LIVE","仅接受实盘环境确认");
+    check(environment === "LIVE", "仅接受实盘环境确认");
     const existing = await db
       .prepare("SELECT * FROM desk_plans WHERE owner=? AND id=? AND deleted=0")
       .bind(user.email, id)
       .first<Row>();
     const current = existing ? unpack(existing) : null;
-    check(!existing || existing.revision === revision ||
-      (action==="CANCEL" && ticketId && ticketId===current?.state.ticket?.id) ||
-      (action==="CLOSE" && legId && legId===current?.state.lastAt) ||
-      (action==="PAUSE" && existing.active===1), "状态变化，请刷新重试");
+    check(
+      !existing ||
+        existing.revision === revision ||
+        (action === "CANCEL" &&
+          ticketId &&
+          ticketId === current?.state.ticket?.id) ||
+        (action === "CLOSE" && legId && legId === current?.state.lastAt) ||
+        (action === "PAUSE" && existing.active === 1),
+      "状态变化，请刷新重试",
+    );
     const p =
       action === "SAVE" || action === "SUBMIT" ? config : current?.config;
     check(

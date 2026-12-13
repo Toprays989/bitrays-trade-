@@ -256,3 +256,5 @@
     width: calc(100vw - 12px);
   }
 }
+.td-page .td-matches { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+.td-page .td-matches button { color:#4338ca; background:#eef2ff; border:1px solid #c7d2fe; padding:8px; border-radius:8px; cursor:pointer; }

@@ -59,7 +59,7 @@ if (!process.env.NQ_LOCAL_KRAKEN_FILE) {
     workerOptions.serviceBindings = {
       ...workerOptions.serviceBindings,
       KRAKEN_READ: hostedKrakenRead,
-      KRAKEN_DESK: krakenDeskTransport,
+      KRAKEN_DESK: (await import("./kraken-market.mjs")).marketDesk(krakenDeskTransport),
     };
     workerOptions.bindings = {
       ...workerOptions.bindings,
