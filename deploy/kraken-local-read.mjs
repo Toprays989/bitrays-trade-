@@ -53,3 +53,26 @@ export function localKrakenRead(port, allowTrading = false) {
     });
   };
 }
+
+// Miniflare service binding. Forward only the three signed account reads over Node TLS.
+export async function hostedKrakenRead(request) {
+  const url = new URL(request.url);
+  const prefix = "https://futures.kraken.com/derivatives/api/v3/";
+  if (request.method !== "GET" ||
+      !["accounts", "openpositions", "openorders"].some(name => url.href === prefix + name))
+    return new Response(null, { status: 403 });
+  const APIKey = request.headers.get("APIKey");
+  const Authent = request.headers.get("Authent");
+  if (!APIKey || !Authent) return new Response(null, { status: 401 });
+  try {
+    const response = await fetch(url, {
+      headers: { APIKey, Authent }, redirect: "error", signal: AbortSignal.timeout(9000),
+    });
+    if (response.ok) return new Response(await response.arrayBuffer(), {
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  } catch {
+    // Never include upstream errors or authentication headers in the response.
+  }
+  return new Response(null, { status: 502 });
+}

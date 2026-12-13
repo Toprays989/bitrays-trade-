@@ -43,3 +43,21 @@ test("missing or invalid account data never turns into an empty portfolio", () =
   assert.deepEqual(empty.positions, []);
   assert.deepEqual(empty.orders, []);
 });
+
+test("hosted service permits signed Kraken account reads only", async (t) => {
+  const { hostedKrakenRead } = await import("../deploy/kraken-local-read.mjs");
+  const base = "https://futures.kraken.com/derivatives/api/v3/";
+  const headers = { APIKey: "fixture", Authent: "fixture", Cookie: "omit" };
+  const mock = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.redirect, "error");
+    assert.deepEqual(init.headers, { APIKey: "fixture", Authent: "fixture" });
+    return Response.json({ result: "success" });
+  });
+  for (const path of ["accounts", "openorders", "openpositions"])
+    assert.equal((await hostedKrakenRead(new Request(base + path, { headers }))).status, 200);
+  for (const url of [base + "sendorder", base + "accounts?x", "https://example.org/accounts"])
+    assert.equal((await hostedKrakenRead(new Request(url, { headers }))).status, 403);
+  assert.equal((await hostedKrakenRead(new Request(base + "accounts", { method: "POST", headers }))).status, 403);
+  assert.equal((await hostedKrakenRead(new Request(base + "accounts"))).status, 401);
+  assert.equal(mock.mock.callCount(), 3);
+});

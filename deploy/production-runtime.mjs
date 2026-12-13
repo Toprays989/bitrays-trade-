@@ -55,6 +55,11 @@ if (!process.env.NQ_LOCAL_KRAKEN_FILE) {
   const { existsSync, readFileSync } = await import("node:fs");
   const path = "/run/kraken/flex.enc";
   if (existsSync(path)) {
+    const { hostedKrakenRead } = await import("./kraken-local-read.mjs");
+    workerOptions.serviceBindings = {
+      ...workerOptions.serviceBindings,
+      KRAKEN_READ: hostedKrakenRead,
+    };
     workerOptions.bindings = {
       ...workerOptions.bindings,
       NQ_KRAKEN_FUTURES_OWNER: process.env.NQ_KRAKEN_FUTURES_OWNER || "admin@nexusquant.local",
