@@ -447,7 +447,7 @@ export function SemiAutoOpportunityView({
         const response = await fetch("/api/control/paper-trading", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "PLACE_ORDER",environment:"PAPER",requestId:crypto.randomUUID(), accountId: paperAccountId, symbol: plan.symbol, direction: plan.direction, orderType: plan.orderType, quantity: plan.quantity, limitPrice: plan.limitPrice,
+          body: JSON.stringify({ action: "PLACE_ORDER",environment:"PAPER",requestId:createClientRequestId(), accountId: paperAccountId, symbol: plan.symbol, direction: plan.direction, orderType: plan.orderType, quantity: plan.quantity, limitPrice: plan.limitPrice,
             takeProfitPlan:plan.takeProfitSteps.map(step=>plan.referencePrice*(1+(plan.direction==="LONG"?1:-1)*step.profitPercent/plan.leverage/100)),
             stopLossPlan:[plan.referencePrice*(1-(plan.direction==="LONG"?1:-1)*Math.abs(plan.stopLossRoePercent)/plan.leverage/100)],
             sourceBusiness: "SEMI_AUTO", strategyId: analysis.brain.id, brainKey: analysis.brain.brainKey, configVersion: analysis.brain.configVersion, analysisRecordId: analysis.analysisRecordId }),

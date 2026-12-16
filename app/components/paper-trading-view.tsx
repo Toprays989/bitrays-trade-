@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createClientRequestId } from "../client/runtime";
 
 type PaperAccount = { id: number; accountId: string; name: string; balanceUsdt: number; availableBalanceUsdt: number; status: string };
 type PaperOrder = { id: number; paperAccountId: number; symbol: string; direction: "LONG" | "SHORT"; orderType: "MARKET" | "LIMIT"; quantity: number; averagePrice: number | null; status: string; createdAt: string; exitReason?:string; feeUsdt:number; realizedPnlUsdt:number };
@@ -29,7 +30,7 @@ export function PaperTradingView({ setToast }: { setToast: (message: string) => 
   const requestRef=useRef<{fingerprint:string;id:string}|null>(null);
   function requestBody(body:Record<string,unknown>){
     const fingerprint=JSON.stringify(body);
-    if(requestRef.current?.fingerprint!==fingerprint)requestRef.current={fingerprint,id:crypto.randomUUID()};
+    if(requestRef.current?.fingerprint!==fingerprint)requestRef.current={fingerprint,id:createClientRequestId()};
     return JSON.stringify({...body,environment:"PAPER",requestId:requestRef.current!.id});
   }
 
