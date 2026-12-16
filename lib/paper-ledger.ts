@@ -11,6 +11,7 @@ export type PaperIntent = {
   reason?: ExitReason;
   positionId?: number; positionRevision?: number; pendingOrderId?: number;
   sourceBusiness?: string; strategyId?: number; brainKey?: string; configVersion?: number; analysisRecordId?: number;
+  managementState?:Record<string,unknown>;
   protectionKey?: string;
   managerKey?: string; exitPolicy?: Record<string,unknown>; bindingRevision?: number;
 };
@@ -33,7 +34,7 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
   const intentJson = JSON.stringify({ account: input.accountId, symbol: input.symbol, direction: input.direction, quantity: input.quantity,
     orderType: input.orderType ?? "MARKET", limit: input.limitPrice ?? null, protection: input.protectionKey??JSON.stringify([input.takeProfitPlan??[],input.stopLossPlan??[]]),
     managerKey,exitPolicy:input.exitPolicy??{},strategyId:input.strategyId??null,configVersion:input.configVersion??null,analysisRecordId:input.analysisRecordId??null,
-    position: input.positionId ?? null, revision: input.positionRevision ?? null, reason: input.reason ?? null, pending: input.pendingOrderId ?? null });
+    position: input.positionId ?? null, revision: input.positionRevision ?? null, reason: input.reason ?? null, pending: input.pendingOrderId ?? null,...(input.managementState?{managementState:input.managementState}:{}) });
   for (let attempt = 0; attempt < 4; attempt++) {
     const existing = await db.prepare("SELECT intent_json,client_order_id FROM paper_execution_events WHERE request_key=?").bind(requestKey).first<{ intent_json: string; client_order_id: string }>();
     if (existing) {
@@ -71,7 +72,8 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
       if(managerKey!=="MANUAL"){
         const binding=await db.prepare("SELECT policy_json FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND environment='PAPER' AND account_id=? AND enabled=1 AND revision=? AND config_version=? AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')").bind(input.strategyId??null,input.owner,input.accountId,input.bindingRevision??null,input.configVersion??null).first<{policy_json:string}>();
         paperCheck(binding,"策略已暂停或执行绑定发生变化");
-        const policy=JSON.parse(binding.policy_json) as {maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;maxTotalQuantity?:number};
+        const policy=JSON.parse(binding.policy_json) as {maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;maxTotalQuantity?:number;allowedSymbols:string[]};
+        paperCheck(policy.allowedSymbols.includes(input.symbol),'品种不在策略允许范围');
         paperCheck([policy.maxPositions,policy.orderNotionalUsdt,policy.maxGrossNotionalUsdt].every(v=>Number.isFinite(v)&&v>0),"策略风险预算无效");
         const ownedWaiting=(await db.prepare("SELECT symbol,quantity,limit_price FROM paper_orders WHERE paper_account_id=? AND manager_key=? AND status='NEW' AND id<>?").bind(a.id,managerKey,pending?.id??-1).all<{symbol:string;quantity:number;limit_price:number}>()).results;
         const owned=positions.filter(p=>p.manager_key===managerKey);
@@ -91,8 +93,9 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
     const gate = "EXISTS(SELECT 1 FROM paper_execution_events WHERE event_id=?)";
     const q = (sql: string, values: (string | number | null)[]) => db.prepare(sql).bind(...values);
     const statements = [q(`INSERT OR IGNORE INTO paper_execution_events(event_id,request_key,paper_account_id,client_order_id,intent_json,gross_pnl_usdt,fee_usdt,created_at)
-      SELECT ?,?,?,?,?,?,?,? FROM paper_accounts WHERE id=? AND owner_email=? AND revision=? AND (? IS NULL OR EXISTS(SELECT 1 FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='PAPER' AND revision=? AND config_version=? AND enabled=1 AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')))`,
-      [eventId,requestKey,a.id,clientId,intentJson,queued?0:delta.gross,queued?0:delta.fee,now,a.id,input.owner,a.revision,input.reason?null:input.bindingRevision??null,input.strategyId??null,input.owner,input.accountId,input.bindingRevision??null,input.configVersion??null])];
+      SELECT ?,?,?,?,?,?,?,? FROM paper_accounts WHERE id=? AND owner_email=? AND revision=? AND (? IS NULL OR EXISTS(SELECT 1 FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='PAPER' AND revision=? AND config_version=? AND enabled=1 AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED'))) AND (? IS NULL OR EXISTS(SELECT 1 FROM paper_positions p WHERE p.id=? AND p.owner_email=? AND p.status='OPEN' AND p.revision=?))`,
+      [eventId,requestKey,a.id,clientId,intentJson,queued?0:delta.gross,queued?0:delta.fee,now,a.id,input.owner,a.revision,input.reason?null:input.bindingRevision??null,input.strategyId??null,input.owner,input.accountId,input.bindingRevision??null,input.configVersion??null,input.reason?input.positionId??null:null,input.positionId??null,input.owner,input.positionRevision??null])];
+    if(input.managementState&&p)statements.push(q(`UPDATE paper_positions SET management_state_json=? WHERE id=? AND ${gate}`,[JSON.stringify(input.managementState),p.id,eventId]));
     if(input.reason)statements.push(q(`UPDATE paper_orders SET status='CANCELED',updated_at=? WHERE paper_account_id=? AND symbol=? AND status='NEW' AND ${gate}`,[now,a.id,input.symbol,eventId]));
     if (pending) {
       statements.push(q(`UPDATE paper_orders SET status='FILLED',filled_quantity=quantity,average_price=?,fee_usdt=?,realized_pnl_usdt=?,position_id=?,updated_at=? WHERE id=? AND status='NEW' AND ${gate}`,

@@ -1,3 +1,4 @@
+import {trendExitDecision,type TrendExitState} from "./trend-scale-exit.ts";
 import type { AccountExchange } from "./account-exchange";
 import { positionRoePercent } from "./position-roe.ts";
 import {quickExitReason,type QuickExitPolicy,type PositionCosts} from "./quick-three-minute.ts";
@@ -80,6 +81,10 @@ export type Leg = {
   trailing: boolean;
 };
 export type State = {
+  trendExitState?:TrendExitState;
+  trendExitReason?:string;
+  trendExitKey?:"STRUCTURE_INVALID"|"STOP"|"TREND_EXIT";
+  trendEntryPending?:boolean;
   strategyOpenedAt?:number;
   strategyCosts?:PositionCosts;
   strategyExitReason?:"STRUCTURE_INVALID"|"STRATEGY_EXIT";
@@ -360,6 +365,15 @@ export function nextTicket(
     const profit = rounded(positionRoePercent(l.price, r.price, p.leverage, l.side));
     const tp = targets(p);
     const last = l.taken >= tp.length - 1;
+    if(p.strategy?.exitPolicy?.trend?.mode==="TREND_SCALE_OUT"){
+      s.trendExitState??={};
+      const forced=s.forceClose||l.stopStarted;
+      const action=forced?{kind:s.trendExitKey??"TREND_EXIT" as const,quantity:l.left,reason:s.trendExitReason??"风险保护退出"}:trendExitDecision({direction:l.side,entryPrice:l.price,price:r.price,quantity:l.left,originalQuantity:l.original,structurePrice:p.strategy.exitPolicy.structurePrice,hardStopPrice:l.price*(1+(l.side==="LONG"?1:-1)*p.stop/(100*p.leverage)),openedAt:s.strategyOpenedAt??s.lastAt??now,now,settings:p.strategy.exitPolicy.trend,costs:s.strategyCosts,step:r.step,minimum:r.minimum,minNotional:r.notional,allowProfit:!s.trendEntryPending},s.trendExitState);
+      if(!action)return;
+      s.trendExitReason=action.reason;
+      if(action.kind!=="TREND_TP")s.trendExitKey=action.kind;
+      return {id:id(),side:l.side,close:true,size:action.quantity,key:action.kind,sent:now};
+    }
     const quickExit=s.strategyExitReason??(p.strategy?.exitPolicy?quickExitReason({direction:l.side,entryPrice:l.price,price:r.price,quantity:l.left,openedAt:s.strategyOpenedAt??s.lastAt??now,policy:p.strategy.exitPolicy,costs:s.strategyCosts,now}):null);
     if(quickExit)s.strategyExitReason=quickExit;
     const strategyExit=p.strategy?.exitPolicy?!!quickExit:!!p.strategy&&(r.price<l.price||now-(s.strategyOpenedAt??s.lastAt??now)>=p.strategy.holdMs);
@@ -473,7 +487,7 @@ export function settle(
           ? "策略退出"
           : s.forceClose
           ? "手动平仓"
-          : t.key === "TP"
+          : t.key === "TREND_TP"?"趋势首档止盈":t.key === "TREND_EXIT"?s.trendExitReason??"趋势退出":t.key === "TP"
             ? "止盈"
             : "止损"
         : t.key === "ADD"
@@ -527,9 +541,10 @@ export function settle(
           (price - s.leg.price) * filled * (s.leg.side === "LONG" ? 1 : -1),
       );
     s.leg.left = rounded(s.leg.left - filled);
+    if(t.key==="TREND_TP"&&s.trendExitState)s.trendExitState.firstFilledQuantity=rounded((s.trendExitState.firstFilledQuantity??0)+filled);
     // A terminal cancel can still contain fills. Never replay a whole tranche.
     const outstanding = rounded(t.size - cumulativeFilled);
-    if (["STOP","STRATEGY_EXIT","STRUCTURE_INVALID"].includes(t.key) && s.leg.left > 1e-10) {
+    if (["STOP","STRATEGY_EXIT","STRUCTURE_INVALID","TREND_EXIT"].includes(t.key) && s.leg.left > 1e-10) {
       s.leg.stopStarted = true;
     } else if (terminal &&
       t.key === "TP" &&

@@ -1,3 +1,4 @@
+import {defaultTrendExitSettings} from "./trend-scale-exit.ts";
 import {parseStrategyRiskPolicy,type StrategyRiskPolicy} from "./strategy-paper-pipeline.ts";
 import {tradingAssert} from "./unified-trading-policy.ts";
 import {strategyEntryQuantity} from "./strategy-order-sizing.ts";
@@ -32,7 +33,7 @@ export function buildStrategyDeskPlan(input:{strategyId:number;bindingRevision:n
   tradingAssert(quantity*rule.price<=cap+1e-8,"最小合规订单超过策略名义敞口预算");
   const plan:Plan={mode:"MANUAL",venue:"BINANCE_USDM",accountId:input.accountId,credentialId:input.credentialId,name:`策略 #${input.strategyId}`,symbol:rule.symbol,side:"LONG",type:"MARKET",price:0,quantity,at:0,leverage:policy.leverage,margin:"ISOLATED",take:(policy.takeProfitPercent??1)*policy.leverage,stop:-policy.stopLossPercent*policy.leverage,split:false,start:0,end:0,parts:1,trail:false,floor:0,cells:1,hits:1,rounds:1,multiple:1,LONG:band,SHORT:{...band},cap,
     strategy:{id:input.strategyId,bindingRevision:input.bindingRevision,configVersion:input.configVersion,signalId:input.signalId,expiresAt:input.signalAt+10000,holdMs:policy.holdMs}};
-  if(policy.model===QUICK_TREND_MODEL&&input.signal){plan.side=input.signal.direction;plan.strategy!.exitPolicy=quickExitPolicy(input.signal.structurePrice);}
+  if(policy.model===QUICK_TREND_MODEL&&input.signal){plan.side=input.signal.direction;plan.strategy!.exitPolicy=quickExitPolicy(input.signal.structurePrice,policy.exitSettings??defaultTrendExitSettings());}
   validate(plan,rule);
   return {plan,state:{...initialState(),paused:false}};
 }

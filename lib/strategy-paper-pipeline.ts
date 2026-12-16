@@ -1,3 +1,4 @@
+import {parseTrendExitSettings,defaultTrendExitSettings,type TrendExitSettings} from "./trend-scale-exit.ts";
 import { executePaper, type PaperDb } from "./paper-ledger.ts";
 import { runSimpleReboundCycle } from "./simple-rebound-runner.ts";
 import type { SimpleReboundMarketRow } from "./simple-rebound-scanner.ts";
@@ -9,7 +10,7 @@ export type StrategyBinding = {
   strategy_id:number;owner_email:string;environment:"PAPER"|"LIVE";account_id:string;
   enabled:number;config_version:number;policy_json:string;revision:number;updated_at?:number;
 };
-export type StrategyRiskPolicy = {maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;maxTotalQuantity?:number;allowedSymbols:string[];holdMs:number;stopLossPercent?:number;takeProfitPercent?:number;model?:typeof QUICK_TREND_MODEL;sizingMode?:StrategySizingMode};
+export type StrategyRiskPolicy = {exitSettings?:TrendExitSettings;maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;maxTotalQuantity?:number;allowedSymbols:string[];holdMs:number;stopLossPercent?:number;takeProfitPercent?:number;model?:typeof QUICK_TREND_MODEL;sizingMode?:StrategySizingMode};
 export function parseStrategyRiskPolicy(value:unknown):StrategyRiskPolicy {
   const p=value as StrategyRiskPolicy;
   tradingAssert(p&&Number.isInteger(p.maxPositions)&&p.maxPositions>=1&&p.maxPositions<=5,"同时持仓合约数上限须为 1–5 的整数");
@@ -21,7 +22,7 @@ export function parseStrategyRiskPolicy(value:unknown):StrategyRiskPolicy {
   tradingAssert(Number.isFinite(p.holdMs)&&p.holdMs>=1000&&p.holdMs<=86400000,"策略持仓时长无效");
   for(const v of [p.stopLossPercent,p.takeProfitPercent])tradingAssert(v===undefined||Number.isFinite(v)&&v>0&&v<100,"价格止盈止损参数无效");
   tradingAssert(p.model===undefined||p.model===QUICK_TREND_MODEL,"策略模型版本无效");
-  return {maxPositions:p.maxPositions,...(p.maxTotalQuantity!==undefined?{maxTotalQuantity:p.maxTotalQuantity}:{}),orderNotionalUsdt:p.orderNotionalUsdt,maxGrossNotionalUsdt:p.maxGrossNotionalUsdt,allowedSymbols:[...new Set(p.allowedSymbols)].sort(),holdMs:p.holdMs,...(p.stopLossPercent!==undefined?{stopLossPercent:p.stopLossPercent}:{}),...(p.model!==QUICK_TREND_MODEL&&p.takeProfitPercent!==undefined?{takeProfitPercent:p.takeProfitPercent}:{}),...(p.model?{model:p.model}:{}),...(p.sizingMode==="EXCHANGE_MINIMUM"?{sizingMode:p.sizingMode}:{})};
+  return {...(p.exitSettings!==undefined?{exitSettings:parseTrendExitSettings(p.exitSettings)}:{}),maxPositions:p.maxPositions,...(p.maxTotalQuantity!==undefined?{maxTotalQuantity:p.maxTotalQuantity}:{}),orderNotionalUsdt:p.orderNotionalUsdt,maxGrossNotionalUsdt:p.maxGrossNotionalUsdt,allowedSymbols:[...new Set(p.allowedSymbols)].sort(),holdMs:p.holdMs,...(p.stopLossPercent!==undefined?{stopLossPercent:p.stopLossPercent}:{}),...(p.model!==QUICK_TREND_MODEL&&p.takeProfitPercent!==undefined?{takeProfitPercent:p.takeProfitPercent}:{}),...(p.model?{model:p.model}:{}),...(p.sizingMode==="EXCHANGE_MINIMUM"?{sizingMode:p.sizingMode}:{})};
 }
 
 export async function runQuickPaperPipeline(db:PaperDb,binding:StrategyBinding,market:QuickMarketRow[],now=Date.now()){
@@ -41,7 +42,7 @@ export async function runQuickPaperPipeline(db:PaperDb,binding:StrategyBinding,m
       const occupied=await db.prepare("SELECT id FROM paper_positions WHERE owner_email=? AND symbol=? AND paper_account_id=(SELECT id FROM paper_accounts WHERE owner_email=? AND account_id=?) AND status='OPEN' UNION ALL SELECT id FROM paper_orders WHERE owner_email=? AND symbol=? AND paper_account_id=(SELECT id FROM paper_accounts WHERE owner_email=? AND account_id=?) AND status='NEW' LIMIT 1").bind(binding.owner_email,symbol,binding.owner_email,binding.account_id,binding.owner_email,symbol,binding.owner_email,binding.account_id).first();
       tradingAssert(!occupied,"该合约已有持仓或在途订单");
       const factor=signal.direction==="LONG"?1:-1;
-      await executePaper(db,{owner:binding.owner_email,accountId:binding.account_id,symbol,direction:signal.direction,quantity:strategyEntryQuantity(policy.orderNotionalUsdt,row.price,row.rule,policy.sizingMode),price:row.price,requestId,orderType:"MARKET",strategyId:binding.strategy_id,configVersion:binding.config_version,managerKey:`STRATEGY:${binding.strategy_id}`,bindingRevision:binding.revision,sourceBusiness:"STRATEGY",exitPolicy:quickExitPolicy(signal.structurePrice),takeProfitPlan:[],stopLossPlan:policy.stopLossPercent?[row.price*(1-factor*policy.stopLossPercent/100)]:[]});
+      await executePaper(db,{owner:binding.owner_email,accountId:binding.account_id,symbol,direction:signal.direction,quantity:strategyEntryQuantity(policy.orderNotionalUsdt,row.price,row.rule,policy.sizingMode),price:row.price,requestId,orderType:"MARKET",strategyId:binding.strategy_id,configVersion:binding.config_version,managerKey:`STRATEGY:${binding.strategy_id}`,bindingRevision:binding.revision,sourceBusiness:"STRATEGY",exitPolicy:{...quickExitPolicy(signal.structurePrice,policy.exitSettings??defaultTrendExitSettings()),quantityRule:row.rule},takeProfitPlan:[],stopLossPlan:policy.stopLossPercent?[row.price*(1-factor*policy.stopLossPercent/100)]:[]});
       decisions.push({symbol,outcome:"FILLED",reason:`15分钟趋势${signal.direction==="LONG"?"做多":"做空"}，移交统一仓位管理`});
       occupiedSlots++;
     }catch(error){decisions.push({symbol,outcome:"BLOCKED",reason:error instanceof Error?error.message:"快单准入失败"});}

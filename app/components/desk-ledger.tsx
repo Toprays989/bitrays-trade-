@@ -389,10 +389,10 @@ function DeskProtectionDetails({job,now}:{job:DeskReadJob;now:number}){
   {v.structurePrice!==undefined&&<small>结构退出价 {fmt(v.structurePrice)} · 硬止损价 {fmt(v.hardStopPrice)}</small>}
   <details><summary>查看保护、费用与退出详情</summary>
    <p>管理编号 {job.id}</p>
-   {p.strategy?.exitPolicy?<p>满 {v.profitAfterSeconds} 秒后判断净盈利退出；满15分钟不强平。结构失效或硬止损触发后自动退出。</p>:<p>止盈 {p.take}% ROE · 止损 {p.stop}% ROE · 杠杆 {p.leverage}×</p>}
+   {v.trendSettings?.mode==='TREND_SCALE_OUT'?<><p>满 {v.profitAfterSeconds} 秒后，首档 {v.trendSettings.firstTargetR}R 兑现 {v.trendSettings.firstClosePercent}%；余仓跟随趋势，峰值回吐 {v.trendSettings.givebackPercent}% 保护，最终 {v.trendSettings.finalTargetR}R 退出。满15分钟不强平。</p><p>{v.trend?.phase??'等待后台评估'} · 当前 {fmt(v.trend?.netR)} R · 顺势变化 {fmt(v.trend?.trendBps)} 基点 · 首档已成交 {fmt(v.trend?.firstFilledQuantity??0)} / {fmt(v.trend?.firstTargetQuantity)} · 回撤保护价 {fmt(v.trend?.protectPrice)}</p></>:p.strategy?.exitPolicy?<p>满 {v.profitAfterSeconds} 秒后判断净盈利退出；满15分钟不强平。结构失效或硬止损触发后自动退出。</p>:<p>止盈 {p.take}% ROE · 止损 {p.stop}% ROE · 杠杆 {p.leverage}×</p>}
    <p>已持仓 {v.holdingSeconds===undefined?"—":Math.floor(v.holdingSeconds)} 秒 · 开仓手续费 {fmt(v.entryFees)} {unit(p.venue)} · 资金费 {fmt(v.funding)} {unit(p.venue)}</p>
    {p.strategy?.exitPolicy&&<p>{v.costsKnown?<>扣除费用与退出成本缓冲后的估算净收益 {fmt(v.net??undefined)} {unit(p.venue)}</>:"费用待同步，暂不判断净盈利退出；结构与硬止损继续有效。"}</p>}
-   <p>当前退出原因 {v.reason==="STRUCTURE_INVALID"?"结构失效":v.reason==="STRATEGY_EXIT"?"净盈利退出":job.state.forceCloseReason==="ACCOUNT_DRAWDOWN"?"账户回撤保护":"尚未触发"} · 结算 {job.settlementState??"退出后核对"}</p>
+   <p>当前退出原因 {v.reason==="STRUCTURE_INVALID"?"结构失效":v.reason==="STRATEGY_EXIT"?"净盈利退出":v.reason??(job.state.forceCloseReason==="ACCOUNT_DRAWDOWN"?"账户回撤保护":"尚未触发")} · 结算 {job.settlementState??"退出后核对"}</p>
    {(job.state.error||job.settlementError)&&<p role="alert">{deskDisplayError(job.state.error||job.settlementError)}</p>}
   </details>
  </div>;

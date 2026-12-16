@@ -1,3 +1,4 @@
+import {defaultTrendExitSettings} from '../lib/trend-scale-exit.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {quickTrendSignal,quickExitPolicy,quickExitReason,QUICK_TREND_MODEL,FIFTEEN_MINUTES as I} from '../lib/quick-three-minute.ts';
@@ -78,7 +79,7 @@ test('manual selection admits a contract without volume rank and atomic replay n
 });
 
 test('quick PAPER closes with fees through the independent manager, even when binding is paused',async()=>{
- const f=fixture(),row=market('SHORT','AAAUSDT',Date.now());
+ const f=fixture(),row=market('SHORT','AAAUSDT',Date.now());f.policy.exitSettings={...defaultTrendExitSettings(),mode:'FULL_NET'};f.binding.policy_json=JSON.stringify(f.policy);f.sql.prepare('UPDATE strategy_execution_bindings SET policy_json=?').run(f.binding.policy_json);
  await runQuickPaperPipeline(f.db,f.binding,[row]);
  f.sql.exec(`UPDATE paper_positions SET opened_at=${Date.now()-181000}; UPDATE strategy_execution_bindings SET enabled=0`);
  const result=await runPaperCycle(f.db,async()=>new Map([['AAAUSDT',9.8]]));assert.equal(result.closed,1);

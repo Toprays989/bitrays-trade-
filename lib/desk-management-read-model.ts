@@ -25,12 +25,13 @@ export function deskProtectionView(job:DeskReadJob,now:number){
  const gross=l&&price!==undefined?(price-l.price)*l.left*(l.side==='LONG'?1:-1):null;
  const net=gross!==null&&policy&&costsKnown&&l?gross-c!.entryFeesUsdt+c!.fundingUsdt-price!*l.left*(policy.exitFeeBps+policy.slippageBps)/10000:null;
  const openedAt=s.strategyOpenedAt??s.lastAt;
- const reason=l&&price!==undefined&&policy?quickExitReason({direction:l.side,entryPrice:l.price,quantity:l.left,price,openedAt:openedAt??now,policy,costs:c,now}):null;
+ const trend=policy?.trend?.mode==='TREND_SCALE_OUT'?s.trendExitState:undefined;
+ const reason=l&&price!==undefined&&policy&&policy.trend?.mode!=='TREND_SCALE_OUT'?quickExitReason({direction:l.side,entryPrice:l.price,quantity:l.left,price,openedAt:openedAt??now,policy,costs:c,now}):null;
  return {phase:deskPhase(job.active,s,job.settlementState),manager:'DESK',price,gross,net,costsKnown,
   structurePrice:policy?.structurePrice,hardStopPrice:l?l.price*(1+(l.side==='LONG'?1:-1)*p.stop/(100*p.leverage)):undefined,
   profitAfterSeconds:policy?policy.profitAfterMs/1000:undefined,
   holdingSeconds:openedAt?Math.max(0,(now-openedAt)/1000):undefined,
-  lastEvaluatedAt:s.observed??null,reason:s.strategyExitReason??reason,
+  lastEvaluatedAt:s.observed??null,reason:s.trendExitReason??s.strategyExitReason??reason,trend,trendSettings:policy?.trend,
   entryFees:c?.entryFeesUsdt,funding:c?.fundingUsdt,costObservedAt:c?.observedAt??null};
 }
 export async function readDeskManagement(db:PaperDb,owner:string,ledger=false,now=Date.now()){

@@ -1,3 +1,4 @@
+import {defaultTrendExitSettings} from '../lib/trend-scale-exit.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {minimumCompliantOrder,strategyEntryQuantity} from '../lib/strategy-order-sizing.ts';
@@ -42,7 +43,7 @@ test('explicit fixed mode preserves old frozen policy JSON, while minimum mode p
  assert.equal(parseStrategyRiskPolicy({...f.policy,sizingMode:'EXCHANGE_MINIMUM'}).sizingMode,'EXCHANGE_MINIMUM');f.sql.close();
 });
 test('minimum PAPER entry, parallel replay and manager exit settle the real minimum quantity without LIVE transport',async()=>{
- const f=fixture(),market=row();await Promise.all([runQuickPaperPipeline(f.db,f.binding,[market]),runQuickPaperPipeline(f.db,f.binding,[market])]);
+ const f=fixture(),market=row();f.policy.exitSettings={...defaultTrendExitSettings(),mode:'FULL_NET'};f.binding.policy_json=JSON.stringify(f.policy);f.sql.prepare('UPDATE strategy_execution_bindings SET policy_json=?').run(f.binding.policy_json);await Promise.all([runQuickPaperPipeline(f.db,f.binding,[market]),runQuickPaperPipeline(f.db,f.binding,[market])]);
  const p=f.sql.prepare('SELECT * FROM paper_positions').get();assert.equal(p.quantity,1);assert.equal(p.direction,'SHORT');
  assert.equal(f.sql.prepare('SELECT count(*) n FROM paper_orders').get().n,1);
  f.sql.exec(`UPDATE paper_positions SET opened_at=${Date.now()-181000}`);

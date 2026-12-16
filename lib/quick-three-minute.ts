@@ -1,3 +1,4 @@
+import type {TrendExitSettings} from "./trend-scale-exit.ts";
 export const QUICK_TREND_MODEL = "QUICK_TREND_15M" as const;
 export const FIFTEEN_MINUTES = 900_000;
 export type TrendCandle = {openTime:number;closeTime:number;open:number;high:number;low:number;close:number;closed?:boolean};
@@ -21,7 +22,7 @@ export function quickTrendSignal(row:QuickMarketRow,now=Date.now()):QuickSignal|
  return {symbol:row.symbol,direction,referencePrice:row.price,signalAt:row.time,candleAt:last.openTime,structurePrice};
 }
 
-export type QuickExitPolicy={model:typeof QUICK_TREND_MODEL;structurePrice:number;profitAfterMs:number;profitWindowMs:number;exitFeeBps:number;slippageBps:number};
+export type QuickExitPolicy={model:typeof QUICK_TREND_MODEL;structurePrice:number;profitAfterMs:number;profitWindowMs:number;exitFeeBps:number;slippageBps:number;trend?:TrendExitSettings};
 export type PositionCosts={entryFeesUsdt:number;fundingUsdt:number;quantity:number;observedAt:number;known:boolean};
 export function quickExitReason(input:{direction:"LONG"|"SHORT";entryPrice:number;price:number;quantity:number;openedAt:number;policy:QuickExitPolicy;costs?:PositionCosts;now?:number}):"STRUCTURE_INVALID"|"STRATEGY_EXIT"|null{
  const {policy:p,price,direction}=input,now=input.now??Date.now();
@@ -38,6 +39,6 @@ export function quickExitReason(input:{direction:"LONG"|"SHORT";entryPrice:numbe
  return gross-c.entryFeesUsdt+c.fundingUsdt-exitCost>0?"STRATEGY_EXIT":null;
 }
 
-export function quickExitPolicy(structurePrice:number):QuickExitPolicy{
- return {model:QUICK_TREND_MODEL,structurePrice,profitAfterMs:180000,profitWindowMs:FIFTEEN_MINUTES,exitFeeBps:10,slippageBps:5};
+export function quickExitPolicy(structurePrice:number,trend?:TrendExitSettings):QuickExitPolicy{
+ return {model:QUICK_TREND_MODEL,structurePrice,profitAfterMs:trend?.profitAfterMs??180000,profitWindowMs:FIFTEEN_MINUTES,exitFeeBps:trend?.exitFeeBps??10,slippageBps:trend?.slippageBps??5,...(trend?{trend}:{})};
 }

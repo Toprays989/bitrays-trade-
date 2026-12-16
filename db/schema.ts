@@ -1639,6 +1639,7 @@ export const paperPositions = sqliteTable(
     strategyId: integer("strategy_id"),
     configVersion: integer("config_version"),
     exitPolicyJson: text("exit_policy_json").notNull().default("{}"),
+    managementStateJson: text("management_state_json").notNull().default("{}"),
     status: text("status", { enum: ["OPEN", "CLOSED"] }).notNull().default("OPEN"),
     openedAt: integer("opened_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),

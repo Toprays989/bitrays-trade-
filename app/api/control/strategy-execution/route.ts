@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { isResponse,requirePermission } from "../shared";
 import { parseStrategyRiskPolicy } from "../../../../lib/strategy-paper-pipeline";
 import { tradingAssert,validateExecutionBinding } from "../../../../lib/unified-trading-policy";
-import { saveStrategyBinding } from "../../../../lib/strategy-execution-binding";
+import { saveStrategyBinding,updateStrategySymbols } from "../../../../lib/strategy-execution-binding";
 import {getDb} from "../../../../db";
 import {tradingAccounts,exchangeCredentials} from "../../../../db/schema";
 import {and,eq} from "drizzle-orm";
@@ -47,6 +47,19 @@ export async function PATCH(request:Request){
     const prior=await env.DB.prepare("SELECT * FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=?").bind(id,user.email).first<{revision:number;environment:string;account_id:string;config_version:number;policy_json:string;enabled:number}>();
     if(prior)tradingAssert(Number(body.revision)===prior.revision,"执行配置已被修改，请刷新后重试");
     const now=Date.now();
+    if(body.action==='SYMBOLS'){
+      tradingAssert(prior,'请先配置执行绑定');
+      const policy=parseStrategyRiskPolicy({...JSON.parse(prior.policy_json),allowedSymbols:body.allowedSymbols});
+      const catalog=new Set((await getBinanceLiveContractUniverse()).map(c=>c.symbol));
+      tradingAssert(policy.allowedSymbols.every(s=>catalog.has(s)),'所选合约已停用或不在系统币安合约列表中');
+      if(prior.environment==='LIVE'){
+        for(const permission of ['trade:live_order:create','trade:automation:run'] as const){const allowed=await requirePermission(request,permission);if(isResponse(allowed))return allowed;}
+        tradingAssert(isSecureCredentialRequest(request),'请通过系统认可的安全连接修改实盘合约');
+        tradingAssert(body.confirmation===liveStrategyConfirmation(prior.account_id,id,prior.config_version),'实盘确认口令不匹配');
+      }
+      await updateStrategySymbols(env.DB,{strategyId:id,owner:user.email,expectedRevision:prior.revision,symbols:policy.allowedSymbols});
+      return Response.json({message:'合约列表已更新，运行状态和资金上限不变；已持仓合约继续受保护，新增合约等待缓存就绪后评估'});
+    }
     if(body.action==="PAUSE"){
       tradingAssert(prior,"执行绑定不存在");
       const result=await env.DB.prepare("UPDATE strategy_execution_bindings SET enabled=0,revision=revision+1,updated_at=? WHERE strategy_id=? AND owner_email=? AND revision=?").bind(now,id,user.email,prior.revision).run();
@@ -90,7 +103,9 @@ export async function PATCH(request:Request){
         tradingAssert(heartbeat&&now-heartbeat.seen<20000&&!heartbeat.errors,"后台仓位保护未就绪，不能启动策略");
       }
     }
+    if(body.strategyName!==undefined)tradingAssert(typeof body.strategyName==="string"&&body.strategyName.trim().length>0&&body.strategyName.trim().length<=120,"策略名称须为1–120个字符");
     await saveStrategyBinding(env.DB,{strategyId:id,owner:user.email,accountId:account,environment,enabled:body.action==="START",configVersion:strategy.published_version,policy,expectedRevision:prior?.revision??-1});
+    if(typeof body.strategyName==="string")await env.DB.prepare("UPDATE strategies SET name=?,updated_at=? WHERE id=? AND owner_email=?").bind(body.strategyName.trim(),Date.now(),id,user.email).run();
     return Response.json({environment,enabled:body.action==="START"});
   }catch(error){return Response.json({error:error instanceof Error?error.message:"执行配置失败"},{status:409});}
 }

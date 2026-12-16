@@ -5247,40 +5247,7 @@ function WorkspacePage({
   if (active === "auto")
     return (
       <div className="work-page">
-        <StrategyExecutionPanel setToast={setToast} />
-        <section className="panel brain-status-strip" aria-label="NEXUS大脑运行摘要">
-          <span>
-            大脑 <b>{visibleConfiguredStrategies.length}</b>
-          </span>
-          <span>
-            运行 <b className="positive">
-              {visibleConfiguredStrategies.filter((strategy) => strategy.status === "RUNNING").length}
-            </b>
-          </span>
-          <span>
-            资金可执行 <b className="positive">{executableRunningStrategyCount}</b>
-          </span>
-          <span>
-            资金待命 <b className="warning-text">{fundingWaitingStrategyCount}</b>
-          </span>
-          <span>
-            草稿 <b className="warning-text">
-              {visibleConfiguredStrategies.filter((strategy) => strategy.hasUnpublishedDraft).length}
-            </b>
-          </span>
-          <span>
-            数据 <b className="positive">WebSocket 实时</b>
-          </span>
-          <span>
-            执行 <b className={serverLiveTradingAllowed ? "positive" : "warning-text"}>
-              {serverLiveTradingAllowed ? "页面人工授权" : "服务器总控关闭"}
-            </b>
-          </span>
-          <span>
-            哨兵 <b className="positive">全局观察</b>
-          </span>
-          <small>服务器常驻监听；策略是否执行只由页面人工启停，关闭页面不影响已启用策略和仓位保护</small>
-        </section>
+        <StrategyExecutionPanel setToast={setToast} onRule={id=>{const s=configuredStrategies.find(s=>s.id===id);if(s)openManagedStrategy(s,true);}} />
         <section className="panel control-panel">
           <div className="panel-head">
             <div>
@@ -5308,7 +5275,7 @@ function WorkspacePage({
           <ManagementList
             key={portfolioAccountFilter}
             name="策略"
-            items={visibleConfiguredStrategies}
+            items={visibleConfiguredStrategies.filter(s=>s.strategyType!=="SIMPLE_REBOUND"||s.config.model!=="QUICK_TREND_15M")}
             options={{ RUNNING: "运行中", PAUSED: "已暂停", BLOCKED: "已阻断", DRAFT: "有未发布草稿" }}
             match={(strategy, status) => status === "DRAFT" ? !!strategy.hasUnpublishedDraft : strategy.status === status}
             keywords={strategy => [strategy.displayName, strategy.name, "#" + strategy.id, strategy.accountId, tradingAccountNames[strategy.accountId], strategy.symbolScope, strategyTypeLabel(strategy.strategyType, strategy.config)].join(" ")}

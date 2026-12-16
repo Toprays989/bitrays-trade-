@@ -1,6 +1,21 @@
 import type { PaperDb } from "./paper-ledger.ts";
 import type { StrategyBinding,StrategyRiskPolicy } from "./strategy-paper-pipeline.ts";
 import { tradingAssert,validateExecutionBinding,type TradingEnvironment } from "./unified-trading-policy.ts";
+import {parseStrategyRiskPolicy} from './strategy-paper-pipeline.ts';
+import {QUICK_TREND_MODEL} from './quick-three-minute.ts';
+
+// Only the entry universe changes. Frozen position policies and budgets are never rewritten.
+export async function updateStrategySymbols(db:PaperDb,input:{strategyId:number;owner:string;expectedRevision:number;symbols:string[]}){
+  const prior=await db.prepare('SELECT * FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=?').bind(input.strategyId,input.owner).first<StrategyBinding>();
+  tradingAssert(prior&&prior.revision===input.expectedRevision,'执行配置已被修改，请刷新后重试');
+  const policy=JSON.parse(prior.policy_json);
+  tradingAssert(policy.model===QUICK_TREND_MODEL,'只有趋势快单支持运行中更新合约');
+  const symbols=parseStrategyRiskPolicy({...policy,allowedSymbols:input.symbols}).allowedSymbols;
+  const updated=JSON.stringify({...policy,allowedSymbols:symbols});
+  const result=await db.prepare('UPDATE strategy_execution_bindings SET policy_json=?,revision=revision+1,updated_at=? WHERE strategy_id=? AND owner_email=? AND revision=?').bind(updated,Date.now(),input.strategyId,input.owner,input.expectedRevision).run();
+  tradingAssert(result.meta.changes===1,'执行配置已被修改，请刷新后重试');
+  return prior;
+}
 
 export async function saveStrategyBinding(db:PaperDb,input:{strategyId:number;owner:string;accountId:string;configVersion:number;policy:StrategyRiskPolicy;enabled:boolean;expectedRevision:number;environment?:TradingEnvironment}){
   const environment=validateExecutionBinding(input.environment??"PAPER",input.accountId);
