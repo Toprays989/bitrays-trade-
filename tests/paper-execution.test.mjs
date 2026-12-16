@@ -1,0 +1,83 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { executePaper,closePaper,changePaper } from "../lib/paper-ledger.ts";
+import { runPaperCycle } from "../lib/paper-engine.ts";
+
+function fixture(){
+ const sqlite=new DatabaseSync(":memory:");
+ for(const f of ['0087_paper_trading_core.sql','0088_paper_protection_plans.sql','0096_paper_execution_ledger.sql'])sqlite.exec(readFileSync('drizzle/'+f,'utf8'));
+ sqlite.exec("INSERT INTO paper_accounts(owner_email,account_id,name,initial_balance_usdt,balance_usdt,available_balance_usdt,fee_rate_bps,ledger_opening_balance_usdt,created_at,updated_at) VALUES('owner','PAPER-TEST','test',10000,10000,10000,4,10000,0,0),('other','PAPER-OTHER','other',10000,10000,10000,4,10000,0,0)");
+ let fail=-1;
+ const db={prepare(sql){return {sql,values:[],bind(...values){return {...this,values};},async first(){return sqlite.prepare(this.sql).get(...this.values)??null;},async all(){return {results:sqlite.prepare(this.sql).all(...this.values)};},async run(){return {meta:sqlite.prepare(this.sql).run(...this.values)};}};},async batch(statements){sqlite.exec('BEGIN IMMEDIATE');try{const results=statements.map((s,i)=>{if(i===fail)throw Error('injected failure');return {meta:sqlite.prepare(s.sql).run(...s.values)};});sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
+ const position=()=>sqlite.prepare("SELECT * FROM paper_positions WHERE paper_account_id=1 AND status='OPEN'").get();
+ const check=()=>{const a=sqlite.prepare('SELECT * FROM paper_accounts WHERE id=1').get();const e=sqlite.prepare('SELECT coalesce(SUM(gross_pnl_usdt-fee_usdt),0) delta FROM paper_execution_events WHERE paper_account_id=1').get();assert.ok(Math.abs(a.balance_usdt-a.ledger_opening_balance_usdt-e.delta)<1e-7);return a;};
+ return {db,sqlite,position,check,setFailure:n=>{fail=n;}};
+}
+const intent=(extra={})=>({owner:'owner',accountId:'PAPER-TEST',symbol:'BTCUSDT',direction:'LONG',quantity:2,price:100,requestId:crypto.randomUUID(),...extra});
+const marks=price=>async()=>new Map([['BTCUSDT',price]]);
+
+test('PAPER open/add/partial reduce/close settles all gross PnL and fees with complete exit fills',async()=>{
+ const f=fixture();await executePaper(f.db,intent());await executePaper(f.db,intent({price:110}));assert.equal(f.position().quantity,4);assert.equal(f.position().entry_price,105);
+ await executePaper(f.db,intent({direction:'SHORT',quantity:1,price:120}));assert.equal(f.position().quantity,3);assert.equal(f.position().realized_pnl_usdt,15);f.check();
+ await closePaper(f.db,'owner',f.position().id,90,'MANUAL_CLOSE','manual-close-001');assert.equal(f.position(),undefined);
+ const a=f.check();assert.ok(Math.abs(a.balance_usdt-(10000-30-(200+220+120+270)*.0004))<1e-7);assert.equal(a.available_balance_usdt,a.balance_usdt);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM paper_orders').get().n,4);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM paper_fills').get().n,4);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM paper_orders WHERE exit_reason='MANUAL_CLOSE' AND status='FILLED'").get().n,1);
+ f.sqlite.close();
+});
+
+test('background engine closes TP and SL without a browser and survives repeat cycles',async()=>{
+ for(const direction of ['LONG','SHORT'])for(const reason of ['TAKE_PROFIT','STOP_LOSS']){
+ const f=fixture(),long=direction==='LONG';await executePaper(f.db,intent({direction,takeProfitPlan:[long?110:90],stopLossPlan:[long?90:110]}));
+ const px=reason==='TAKE_PROFIT'?(long?111:89):(long?89:111);
+ const result=await runPaperCycle(f.db,marks(px));assert.equal(result.closed,1);assert.equal(result.errors,0);assert.equal(f.position(),undefined);f.check();
+ await runPaperCycle(f.db,marks(px));assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM paper_fills').get().n,2);
+ assert.equal(f.sqlite.prepare('SELECT exit_reason FROM paper_positions').get().exit_reason,reason);f.sqlite.close();
+ }
+});
+
+test('same request replay and simultaneous protection/manual close cannot double settle',async()=>{
+ const f=fixture(),input=intent({takeProfitPlan:[110]});await Promise.all([executePaper(f.db,input),executePaper(f.db,input)]);
+ assert.equal(f.position().quantity,2);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM paper_fills').get().n,1);
+ const p=f.position();await Promise.allSettled([closePaper(f.db,'owner',p.id,111,'MANUAL_CLOSE','close-manual-001'),closePaper(f.db,'owner',p.id,111,'TAKE_PROFIT','close-auto-001',p.revision)]);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM paper_fills').get().n,2);assert.equal(f.position(),undefined);f.check();
+ await assert.rejects(executePaper(f.db,{...input,quantity:3}),/不能更改/);f.sqlite.close();
+});
+
+test('atomic failure rolls back order, fill, position, event and balance before a safe retry',async()=>{
+ const f=fixture(),input=intent();f.setFailure(3);await assert.rejects(executePaper(f.db,input),/injected/);
+ for(const t of ['paper_orders','paper_positions','paper_fills','paper_execution_events'])assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM '+t).get().n,0);
+ assert.equal(f.check().balance_usdt,10000);f.setFailure(-1);await executePaper(f.db,input);assert.equal(f.position().quantity,2);f.check();f.sqlite.close();
+});
+
+test('limit fill, cancel, protection change and stop canceling queued re-entry share one account revision',async()=>{
+ const f=fixture();const queued=await executePaper(f.db,intent({orderType:'LIMIT',limitPrice:95,takeProfitPlan:[110],stopLossPlan:[90]}));assert.equal(f.position(),undefined);
+ assert.equal((await runPaperCycle(f.db,marks(100))).filled,0);assert.equal((await runPaperCycle(f.db,marks(94))).filled,1);assert.equal(f.position().entry_price,94);
+ const p=f.position();await changePaper(f.db,'owner','UPDATE_PROTECTION',p.id,'protect-change-001',[115],[92],p.revision);
+ await assert.rejects(closePaper(f.db,'owner',p.id,91,'STOP_LOSS','stale-protect-001',p.revision),/版本/);
+ const pending=await executePaper(f.db,intent({orderType:'LIMIT',limitPrice:91}));await runPaperCycle(f.db,marks(91));assert.equal(f.position(),undefined);
+ assert.equal(f.sqlite.prepare('SELECT status FROM paper_orders WHERE id=?').get(pending.order.id).status,'CANCELED');f.check();
+ const canceled=await executePaper(f.db,intent({orderType:'LIMIT',limitPrice:80}));await changePaper(f.db,'owner','CANCEL_ORDER',canceled.order.id,'cancel-limit-001');
+ await runPaperCycle(f.db,marks(70));assert.equal(f.position(),undefined);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM paper_fills WHERE paper_order_id=?').get(canceled.order.id).n,0);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM paper_fills WHERE paper_order_id=?').get(queued.order.id).n,1);f.sqlite.close();
+});
+
+test('PAPER rejects live account, wrong owner, overspend and missing quote without exchange writes',async()=>{
+ const f=fixture();for(const patch of [{accountId:'bys04'},{owner:'intruder'},{quantity:1000},{price:0}])await assert.rejects(executePaper(f.db,intent(patch)));
+ await executePaper(f.db,intent({stopLossPlan:[90]}));const before=f.position();const result=await runPaperCycle(f.db,async()=>new Map());assert.equal(result.errors,1);assert.equal(f.position().quantity,before.quantity);f.check();
+ for(const file of ['lib/paper-ledger.ts','lib/paper-engine.ts','lib/paper-execution-model.ts'])assert.doesNotMatch(readFileSync(file,'utf8'),/exchangeCredentials|decryptCredential|signedLiveRequest|placeBinance|submitLive|fetch\(/);
+ f.sqlite.close();
+});
+
+test('reversal keeps a single open PAPER position and paused accounts retain exit protection',async()=>{
+ const f=fixture();await executePaper(f.db,intent());
+ await executePaper(f.db,intent({direction:'SHORT',quantity:3,price:90,stopLossPlan:[95]}));
+ assert.equal(f.position().direction,'SHORT');assert.equal(f.position().quantity,1);f.check();
+ assert.equal(f.sqlite.prepare("SELECT count(*) n FROM paper_positions WHERE status='OPEN'").get().n,1);
+ f.sqlite.exec("UPDATE paper_accounts SET status='PAUSED' WHERE id=1");
+ await assert.rejects(executePaper(f.db,intent()),/暂停/);
+ assert.equal((await runPaperCycle(f.db,marks(96))).closed,1);assert.equal(f.position(),undefined);f.check();
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM paper_fills').get().n,3);f.sqlite.close();
+});

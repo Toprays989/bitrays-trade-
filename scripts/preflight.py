@@ -235,15 +235,16 @@ def load_remote_module(workspace: Path):
     if any(value in source for value in forbidden):
         raise RuntimeError("受控发布脚本包含全局清理命令")
     ordered = (
-        'compose_for "$previous" stop liquidation-monitor-runner',
-        '\ncompose_for "$previous" stop\n',
         '[ "$available_mb" -ge 1800 ]',
         '[ "$disk_available_mb" -ge 2500 ]',
         'DOCKER_BUILDKIT=0 docker build --memory=1280m --memory-swap=1280m',
+        'compose_for "$previous" stop liquidation-monitor-runner',
+        '\ncompose_for "$previous" stop\n',
+        'docker tag "$release_tag" nexus-quant-contract-trader:latest',
     )
     positions = [source.find(value) for value in ordered]
     if any(position < 0 for position in positions) or positions != sorted(positions):
-        raise RuntimeError("受控发布脚本没有按安全顺序暂停本项目并限制构建资源")
+        raise RuntimeError("受控发布脚本必须限制构建资源，构建完成后才能暂停并切换本项目")
     spec = importlib.util.spec_from_file_location("nq_remote_release", path)
     if spec is None or spec.loader is None:
         raise RuntimeError("无法加载受控发布脚本")

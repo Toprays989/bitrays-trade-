@@ -1,0 +1,127 @@
+import type { D1Database } from "@cloudflare/workers-types";
+import { paperCheck, paperLevels, paperTransition, type PaperDirection, type PaperPosition } from "./paper-execution-model.ts";
+
+export type PaperDb = Pick<D1Database, "prepare" | "batch">;
+export type PaperIntent = {
+  owner: string; accountId: string; symbol: string; direction: PaperDirection;
+  quantity: number; price: number; requestId: string;
+  orderType?: "MARKET" | "LIMIT"; limitPrice?: number;
+  takeProfitPlan?: number[]; stopLossPlan?: number[];
+  reason?: "MANUAL_CLOSE" | "TAKE_PROFIT" | "STOP_LOSS";
+  positionId?: number; positionRevision?: number; pendingOrderId?: number;
+  sourceBusiness?: string; strategyId?: number; brainKey?: string; configVersion?: number; analysisRecordId?: number;
+  protectionKey?: string;
+};
+type Account = { id: number; owner_email: string; account_id: string; balance_usdt: number; fee_rate_bps: number; revision: number; status: string };
+type Order = { id: number; owner_email: string; symbol: string; direction: PaperDirection; quantity: number; client_order_id: string; status: string; average_price: number; fee_usdt: number };
+
+// This module only knows PAPER tables and supplied public quotes. No exchange
+// credential, exchange transport or LIVE order adapter is available here.
+export async function executePaper(db: PaperDb, input: PaperIntent) {
+  paperCheck(/^PAPER-[A-Z0-9_-]{1,20}$/.test(input.accountId), "仅允许 PAPER 虚拟账户");
+  paperCheck(/^[A-Z0-9]{2,25}USDT$/.test(input.symbol) && ["LONG", "SHORT"].includes(input.direction), "虚拟合约或方向无效");
+  paperCheck(/^[A-Za-z0-9:_-]{8,160}$/.test(input.requestId), "虚拟请求编号无效");
+  paperLevels(input.takeProfitPlan); paperLevels(input.stopLossPlan);
+  paperCheck(Number.isFinite(input.price) && input.price > 0 && Number.isFinite(input.quantity) && input.quantity > 0, "虚拟订单价格或数量无效");
+  const requestKey = `${input.owner}:${input.accountId}:${input.requestId}`;
+  // Price is a live observation, not part of the operator's immutable intent.
+  const intentJson = JSON.stringify({ account: input.accountId, symbol: input.symbol, direction: input.direction, quantity: input.quantity,
+    orderType: input.orderType ?? "MARKET", limit: input.limitPrice ?? null, protection: input.protectionKey??JSON.stringify([input.takeProfitPlan??[],input.stopLossPlan??[]]),
+    strategyId:input.strategyId??null,configVersion:input.configVersion??null,analysisRecordId:input.analysisRecordId??null,
+    position: input.positionId ?? null, revision: input.positionRevision ?? null, reason: input.reason ?? null, pending: input.pendingOrderId ?? null });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const existing = await db.prepare("SELECT intent_json,client_order_id FROM paper_execution_events WHERE request_key=?").bind(requestKey).first<{ intent_json: string; client_order_id: string }>();
+    if (existing) {
+      paperCheck(existing.intent_json === intentJson, "相同虚拟请求编号不能更改交易意图");
+      return { order: await db.prepare("SELECT * FROM paper_orders WHERE client_order_id=? AND owner_email=?").bind(existing.client_order_id, input.owner).first<Order>(), replayed: true };
+    }
+    const a = await db.prepare("SELECT * FROM paper_accounts WHERE owner_email=? AND account_id=?").bind(input.owner, input.accountId).first<Account>();
+    paperCheck(a, "虚拟账户不存在");
+    paperCheck(a.status === "ACTIVE" || !!input.reason, "虚拟账户已暂停");
+    const positions = (await db.prepare("SELECT * FROM paper_positions WHERE paper_account_id=? AND status='OPEN'").bind(a.id).all<PaperPosition & { symbol: string }>()).results;
+    const p = positions.find(p => p.symbol === input.symbol);
+    if (input.reason) paperCheck(p && p.id === input.positionId && p.revision === input.positionRevision && p.direction !== input.direction && input.quantity <= p.quantity, "虚拟持仓已变化或已关闭");
+    const pending = input.pendingOrderId ? await db.prepare("SELECT * FROM paper_orders WHERE id=? AND paper_account_id=? AND owner_email=? AND status='NEW'").bind(input.pendingOrderId, a.id, input.owner).first<Order>() : null;
+    if (input.pendingOrderId) paperCheck(pending && pending.symbol === input.symbol && pending.direction === input.direction && pending.quantity === input.quantity, "虚拟限价单已变化或已撤销");
+    const queued = input.orderType === "LIMIT" && !pending;
+    if (queued) paperCheck(Number.isFinite(input.limitPrice) && input.limitPrice! > 0, "虚拟限价无效");
+    const delta = paperTransition(p, input.direction, input.quantity, input.price, a.fee_rate_bps);
+    const balance = a.balance_usdt + (queued ? 0 : delta.cashDelta);
+    let margin = positions.reduce((n, p) => n + p.quantity * p.entry_price, 0);
+    if (!queued) {
+      if (p) margin -= p.quantity * p.entry_price;
+      margin += p?.direction === input.direction ? delta.newQuantity * delta.newPrice : delta.left * (p?.entry_price ?? 0) + delta.newQuantity * input.price;
+    }
+    const waiting = await db.prepare("SELECT coalesce(SUM(quantity*limit_price),0) value FROM paper_orders WHERE paper_account_id=? AND status='NEW' AND id<>? AND (?=0 OR symbol<>?)").bind(a.id, pending?.id ?? -1, Number(!!input.reason), input.symbol).first<{ value: number }>();
+    const reserved = margin + (waiting?.value ?? 0) + (queued ? input.quantity * input.limitPrice! : 0);
+    const available = balance - reserved;
+    paperCheck(!!input.reason || delta.close > 0 && delta.newQuantity === 0 || available >= -1e-8, "虚拟可用保证金不足");
+    const eventId = crypto.randomUUID(), now = Date.now();
+    const clientId = pending?.client_order_id ?? `PAPER-${crypto.randomUUID()}`;
+    const gate = "EXISTS(SELECT 1 FROM paper_execution_events WHERE event_id=?)";
+    const q = (sql: string, values: (string | number | null)[]) => db.prepare(sql).bind(...values);
+    const statements = [q(`INSERT OR IGNORE INTO paper_execution_events(event_id,request_key,paper_account_id,client_order_id,intent_json,gross_pnl_usdt,fee_usdt,created_at)
+      SELECT ?,?,?,?,?,?,?,? FROM paper_accounts WHERE id=? AND owner_email=? AND revision=?`,
+      [eventId,requestKey,a.id,clientId,intentJson,queued?0:delta.gross,queued?0:delta.fee,now,a.id,input.owner,a.revision])];
+    if(input.reason)statements.push(q(`UPDATE paper_orders SET status='CANCELED',updated_at=? WHERE paper_account_id=? AND symbol=? AND status='NEW' AND ${gate}`,[now,a.id,input.symbol,eventId]));
+    if (pending) {
+      statements.push(q(`UPDATE paper_orders SET status='FILLED',filled_quantity=quantity,average_price=?,fee_usdt=?,realized_pnl_usdt=?,position_id=?,updated_at=? WHERE id=? AND status='NEW' AND ${gate}`,
+        [input.price,delta.fee,delta.gross,p?.id??null,now,pending.id,eventId]));
+    } else {
+      statements.push(q(`INSERT INTO paper_orders(owner_email,paper_account_id,symbol,direction,order_type,quantity,limit_price,filled_quantity,average_price,status,source_business,strategy_id,brain_key,config_version,analysis_record_id,client_order_id,take_profit_plan_json,stop_loss_plan_json,position_id,exit_reason,realized_pnl_usdt,fee_usdt,created_at,updated_at)
+        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${gate}`,
+      [input.owner,a.id,input.symbol,input.direction,input.orderType??"MARKET",input.quantity,input.limitPrice??null,queued?0:input.quantity,queued?null:input.price,queued?"NEW":"FILLED",input.sourceBusiness??"PAPER_TRADING",input.strategyId??null,input.brainKey??null,input.configVersion??null,input.analysisRecordId??null,clientId,JSON.stringify(input.takeProfitPlan??[]),JSON.stringify(input.stopLossPlan??[]),p?.id??null,input.reason??(delta.close>0?"OPPOSITE_ORDER":null),queued?0:delta.gross,queued?0:delta.fee,now,now,eventId]));
+    }
+    if (!queued) {
+      statements.push(q(`INSERT INTO paper_fills(owner_email,paper_account_id,paper_order_id,symbol,direction,quantity,price,fee_usdt,created_at)
+        SELECT ?,?,id,?,?,?,?,?,? FROM paper_orders WHERE client_order_id=? AND ${gate}`,
+      [input.owner,a.id,input.symbol,input.direction,input.quantity,input.price,delta.fee,now,clientId,eventId]));
+      if (p) {
+        const same = p.direction === input.direction;
+        const quantity = same ? delta.newQuantity : delta.left;
+        statements.push(q(`UPDATE paper_positions SET quantity=?,entry_price=?,realized_pnl_usdt=realized_pnl_usdt+?,status=?,exit_reason=?,revision=revision+1,updated_at=? WHERE id=? AND ${gate}`,
+          [quantity,same?delta.newPrice:p.entry_price,delta.gross,quantity>0?"OPEN":"CLOSED",quantity>0?null:input.reason??"OPPOSITE_ORDER",now,p.id,eventId]));
+      }
+      if (!p || (p.direction !== input.direction && delta.newQuantity > 0)) {
+        statements.push(q(`INSERT INTO paper_positions(owner_email,paper_account_id,symbol,direction,quantity,entry_price,take_profit_plan_json,stop_loss_plan_json,status,opened_at,updated_at)
+          SELECT ?,?,?,?,?,?,?,?,'OPEN',?,? WHERE ${gate}`,
+        [input.owner,a.id,input.symbol,input.direction,delta.newQuantity,input.price,JSON.stringify(input.takeProfitPlan??[]),JSON.stringify(input.stopLossPlan??[]),now,now,eventId]));
+      }
+      statements.push(q(`UPDATE paper_orders SET position_id=coalesce(position_id,(SELECT id FROM paper_positions WHERE paper_account_id=? AND symbol=? AND status='OPEN')) WHERE client_order_id=? AND ${gate}`,[a.id,input.symbol,clientId,eventId]));
+    }
+    statements.push(q(`UPDATE paper_accounts SET balance_usdt=?,available_balance_usdt=?,ledger_opening_balance_usdt=coalesce(ledger_opening_balance_usdt,balance_usdt),revision=revision+1,updated_at=? WHERE id=? AND ${gate}`,
+      [balance,available,now,a.id,eventId]));
+    const results = await db.batch(statements);
+    if (results[0].meta.changes === 1) return { order: await db.prepare("SELECT * FROM paper_orders WHERE client_order_id=? AND owner_email=?").bind(clientId,input.owner).first<Order>(), replayed: false };
+  }
+  throw new Error("虚拟账户状态繁忙，请使用原请求编号重试");
+}
+
+export async function changePaper(db:PaperDb, owner:string, action:"CANCEL_ORDER"|"UPDATE_PROTECTION", id:number, requestId:string, take:number[]=[], stop:number[]=[], expectedRevision?:number) {
+  paperLevels(take);paperLevels(stop);
+  const table=action==="CANCEL_ORDER"?"paper_orders":"paper_positions";
+  const target=await db.prepare(`SELECT t.*,a.account_id,a.revision account_revision FROM ${table} t JOIN paper_accounts a ON a.id=t.paper_account_id WHERE t.id=? AND t.owner_email=? AND a.owner_email=?`).bind(id,owner,owner).first<{paper_account_id:number;account_id:string;account_revision:number;revision:number;status:string;client_order_id:string}>();
+  paperCheck(target&&target.account_id.startsWith("PAPER-"),"虚拟对象不存在");
+  const requestKey=`${owner}:${target.account_id}:${requestId}`;
+  const intentJson=JSON.stringify({action,id,take,stop,expectedRevision});
+  const prior=await db.prepare("SELECT intent_json FROM paper_execution_events WHERE request_key=?").bind(requestKey).first<{intent_json:string}>();
+  if(prior){paperCheck(prior.intent_json===intentJson,"请求编号与虚拟操作不符");return {replayed:true};}
+  paperCheck(target.status===(action==="CANCEL_ORDER"?"NEW":"OPEN"),"虚拟对象已成交、已撤销或已关闭");
+  if(action==="UPDATE_PROTECTION")paperCheck(expectedRevision===target.revision,"虚拟仓位已变化，请刷新后重试");
+  const event=crypto.randomUUID(),now=Date.now(),gate="EXISTS(SELECT 1 FROM paper_execution_events WHERE event_id=?)";
+  const q=(sql:string,values:(string|number|null)[])=>db.prepare(sql).bind(...values);
+  const writes=[q(`INSERT OR IGNORE INTO paper_execution_events(event_id,request_key,paper_account_id,client_order_id,intent_json,created_at) SELECT ?,?,?,?,?,? FROM paper_accounts WHERE id=? AND revision=?`,[event,requestKey,target.paper_account_id,target.client_order_id??`PAPER-CONTROL-${event}`,intentJson,now,target.paper_account_id,target.account_revision])];
+  if(action==="CANCEL_ORDER")writes.push(q(`UPDATE paper_orders SET status='CANCELED',updated_at=? WHERE id=? AND status='NEW' AND ${gate}`,[now,id,event]));
+  else writes.push(q(`UPDATE paper_positions SET take_profit_plan_json=?,stop_loss_plan_json=?,revision=revision+1,updated_at=? WHERE id=? AND status='OPEN' AND revision=? AND ${gate}`,[JSON.stringify(take),JSON.stringify(stop),now,id,target.revision,event]));
+  writes.push(q(`UPDATE paper_accounts SET revision=revision+1,updated_at=?,available_balance_usdt=balance_usdt-coalesce((SELECT SUM(quantity*entry_price) FROM paper_positions WHERE paper_account_id=? AND status='OPEN'),0)-coalesce((SELECT SUM(quantity*limit_price) FROM paper_orders WHERE paper_account_id=? AND status='NEW'),0) WHERE id=? AND ${gate}`,[now,target.paper_account_id,target.paper_account_id,target.paper_account_id,event]));
+  const results=await db.batch(writes);
+  paperCheck(results[0].meta.changes===1,"虚拟账户状态已变化，请使用原请求编号重试");
+  return {replayed:false};
+}
+
+export async function closePaper(db: PaperDb, owner: string, positionId: number, price: number, reason: PaperIntent["reason"], requestId: string, expectedRevision?:number) {
+  const p = await db.prepare("SELECT p.*,a.account_id FROM paper_positions p JOIN paper_accounts a ON a.id=p.paper_account_id WHERE p.id=? AND p.owner_email=? AND a.owner_email=? AND p.status='OPEN'").bind(positionId,owner,owner).first<PaperPosition & { account_id: string; symbol: string }>();
+  paperCheck(p, "可平仓的虚拟持仓不存在");
+  if(expectedRevision!==undefined)paperCheck(p.revision===expectedRevision,"虚拟保护版本已变化");
+  return executePaper(db,{owner,accountId:p.account_id,symbol:p.symbol,direction:p.direction==="LONG"?"SHORT":"LONG",quantity:p.quantity,price,reason,positionId:p.id,positionRevision:p.revision,requestId,sourceBusiness:"PAPER_PROTECTION"});
+}

@@ -637,7 +637,7 @@ function BinanceManualBoard({
         const response = await fetch("/api/control/paper-trading", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "PLACE_ORDER", accountId: paperAccountId, symbol, direction: side, orderType: "MARKET", quantity, sourceBusiness: "MANUAL_ORDER" }),
+          body: JSON.stringify({ action: "PLACE_ORDER", environment:"PAPER",requestId:crypto.randomUUID(),accountId: paperAccountId, symbol, direction: side, orderType: "MARKET", quantity,takeProfitPercent:config.takeProfitPercent/leverage,stopLossPercent:config.stopLossPercent/leverage, sourceBusiness: "MANUAL_ORDER" }),
         });
         const result = await readJsonResponse(response) as { error?: string; order?: { clientOrderId?: string } };
         if (!response.ok) throw new Error(result.error ?? "虚拟订单提交失败");

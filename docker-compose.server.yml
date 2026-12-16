@@ -1,6 +1,22 @@
 name: nexus-quant-contract-trader
 
 services:
+  paper-trading-runner:
+    image: nexus-quant-contract-trader:latest
+    container_name: nexus-quant-contract-trader-paper
+    restart: unless-stopped
+    entrypoint: ["node", "/app/deploy/paper-trading-runner.mjs"]
+    env_file:
+      - /opt/nexus-quant-contract-trader/secrets/runtime.env
+    depends_on:
+      nexus-quant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3211/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
   nexus-quant:
     image: nexus-quant-contract-trader:latest
     build:
