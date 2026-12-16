@@ -48,7 +48,7 @@ export async function runBoundLiveStrategies(strategyId?:number){
     const heartbeat=await env.DB.prepare("SELECT seen FROM desk_heartbeat WHERE id=1").first<{seen:number}>();
     tradingAssert(heartbeat&&Date.now()-heartbeat.seen<20000,"实盘仓位执行器离线，禁止新增风险");
     const policy=parseLiveStrategyPolicy(JSON.parse(binding.policy_json));
-    tradingAssert(policy.leverage<=Math.min(context.account.maxLeverage,context.credential.maxLeverage)&&policy.orderNotionalUsdt<=context.credential.maxOrderNotionalUsdt,"策略单笔金额或杠杆超出账户上限");
+    tradingAssert(policy.leverage<=Math.min(context.account.maxLeverage,context.credential.maxLeverage)&&(policy.sizingMode==="EXCHANGE_MINIMUM"||policy.orderNotionalUsdt<=context.credential.maxOrderNotionalUsdt),"策略单笔金额或杠杆超出账户上限");
     if(policy.model===QUICK_TREND_MODEL){
      const symbols=[...new Set(bindings.filter(b=>b.enabled&&JSON.parse(b.policy_json).model===QUICK_TREND_MODEL).flatMap(b=>JSON.parse(b.policy_json).allowedSymbols as string[]))];
      quick??=await loadQuickStrategyMarket(symbols);
@@ -65,6 +65,7 @@ export async function runBoundLiveStrategies(strategyId?:number){
       const rule=await deskRule("BINANCE_USDM",candidate.symbol);
       const signalId=fast?`QUICK-LIVE-${binding.strategy_id}-V${binding.config_version}-${candidate.symbol}-${fast.candleAt}`:`LIVE-${binding.strategy_id}-V${binding.config_version}-${candidate.symbol}-${Math.floor(source.eventAtMs/60000)}`;
       const built=buildStrategyDeskPlan({strategyId:binding.strategy_id,bindingRevision:binding.revision,configVersion:binding.config_version,signalId,accountId:binding.account_id,credentialId:context.credential.id,policy,rule,signalAt:source.eventAtMs,signal:fast});
+      tradingAssert(built.plan.cap<=context.credential.maxOrderNotionalUsdt,"该合约最小订单超过账户单笔限额");
       const admitted=await reserveStrategyLivePlan(env.DB,{owner:binding.owner_email,accountId:binding.account_id,credentialIv:context.credential.apiKeyIv,signalId,strategyId:binding.strategy_id,configVersion:binding.config_version,bindingRevision:binding.revision,policy,...built,maxAccountPositions:context.account.maxOpenPositions,reservePercent:context.account.reservePercent,equityLimit:context.account.equityLimit,maxSymbolMarginPercent:context.account.maxSymbolMarginPercent,dailyLossLimitPercent:context.account.dailyLossLimitPercent});
       decisions.push({symbol:candidate.symbol,outcome:admitted.replayed?"DUPLICATE":"QUEUED",reason:`DESK #${admitted.id} 已预留预算，等待实盘执行与成交对账`});
       if(!admitted.replayed)queued++;

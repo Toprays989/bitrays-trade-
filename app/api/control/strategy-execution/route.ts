@@ -83,7 +83,7 @@ export async function PATCH(request:Request){
         tradingAssert(isSecureCredentialRequest(request),"请通过系统认可的安全连接启用实盘");
         tradingAssert(body.confirmation===liveStrategyConfirmation(account,id,strategy.published_version),"实盘确认口令不匹配，请核对账户、策略和发布版本");
         const context=await strategyLiveContext(user.email,account,true),p=parseLiveStrategyPolicy(policy);
-        tradingAssert(p.leverage<=Math.min(context.account.maxLeverage,context.credential.maxLeverage)&&p.orderNotionalUsdt<=context.credential.maxOrderNotionalUsdt,"策略杠杆或单笔名义金额超过账户上限");
+        tradingAssert(p.leverage<=Math.min(context.account.maxLeverage,context.credential.maxLeverage)&&(p.sizingMode==="EXCHANGE_MINIMUM"||p.orderNotionalUsdt<=context.credential.maxOrderNotionalUsdt),"策略杠杆或单笔名义金额超过账户上限");
         const h=await env.DB.prepare("SELECT seen FROM desk_heartbeat WHERE id=1").first<{seen:number}>();tradingAssert(h&&now-h.seen<20000,"实盘执行器离线，不能启动策略");
       }else{
         const heartbeat=await env.DB.prepare("SELECT seen,errors FROM paper_runner_heartbeat WHERE id=1").first<{seen:number;errors:number}>();
