@@ -17,17 +17,64 @@
 .quick-card-symbols { line-height: 1.8; overflow-wrap: anywhere; }
 .quick-execution-card details { margin-top: 14px; }
 .quick-execution-card .panel-actions { margin-top: 16px; flex-wrap: wrap; }
-.quick-execution-config { width: min(960px, 95vw); max-height: 90vh; overflow: auto; }
-.quick-execution-config fieldset {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  margin: 20px 0;
-  padding: 16px;
-}
-.quick-execution-config .paper-grid { align-items: start; }
-.quick-execution-config .panel-actions {
-  position: sticky;
-  bottom: 0;
-  padding: 12px 0;
+.quick-config-backdrop { background: rgba(0, 0, 0, .32); pointer-events: auto; }
+.modal.quick-execution-config {
+  display: flex;
+  flex-direction: column;
+  width: min(1080px, 96vw);
+  height: min(860px, calc(100dvh - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
   background: var(--surface);
+}
+.quick-config-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 24px; border-bottom: 1px solid var(--line); }
+.quick-config-header h2 { margin: 3px 0 0; font-size: 20px; }
+.quick-config-header small, .quick-config-actions small { color: var(--muted); }
+.quick-config-header button { border: 1px solid var(--line); background: var(--surface2); color: var(--text); border-radius: 8px; width: 34px; height: 34px; }
+.quick-config-scroll { flex: 1; min-height: 120px; overflow: auto; padding: 20px 24px; }
+.quick-config-layout { display: grid; grid-template-columns: minmax(0, 1fr) 248px; align-items: start; gap: 24px; }
+.quick-config-editor { min-width: 0; }
+.quick-config-tabs { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; top: -20px; z-index: 2; padding: 0 0 16px; background: var(--surface); }
+.quick-config-tabs button { flex: 1; white-space: nowrap; padding: 10px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); color: var(--soft); }
+.quick-config-tabs button[aria-selected="true"] { color: var(--blue); border-color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, var(--surface)); font-weight: 700; }
+.quick-config-section h3 { margin: 2px 0 16px; font-size: 16px; }
+.quick-config-section > .field { margin-top: 20px; }
+.quick-config-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
+.quick-config-fields .field { min-width: 0; margin: 0; gap: 7px; color: var(--text); }
+.quick-config-fields input, .quick-config-fields select { width: 100%; min-width: 0; height: 40px; }
+.quick-config-fields .field small { display: block; color: var(--muted); font-size: 12px; line-height: 1.6; font-weight: 400; }
+.quick-config-wide { grid-column: 1 / -1; }
+.quick-config-note { margin: 16px 0 0; color: var(--muted); line-height: 1.7; font-size: 12px; }
+.quick-config-formula { padding: 12px 14px; margin: 16px 0 24px; background: var(--surface2); border: 1px solid var(--line); border-radius: 8px; }
+.quick-config-flow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.quick-config-flow span { padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface2); font-size: 12px; }
+.quick-config-advanced { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.quick-config-advanced summary { cursor: pointer; color: var(--soft); }
+.quick-config-advanced[open] > .quick-config-fields { margin-top: 16px; }
+.quick-config-preview { position: sticky; top: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface2); }
+.quick-config-preview h3 { margin: 0 0 16px; font-size: 14px; }
+.quick-config-preview dl { margin: 0; }
+.quick-config-preview dt { color: var(--muted); font-size: 12px; margin-top: 12px; }
+.quick-config-preview dd { margin: 3px 0 0; overflow-wrap: anywhere; line-height: 1.6; }
+.quick-config-preview p { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); margin: 14px 0 0; padding-top: 12px; line-height: 1.7; }
+.quick-config-footer { flex-shrink: 0; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--surface); max-height: 38vh; overflow: auto; }
+.quick-config-footer [role="alert"] { color: var(--red); margin: 0 0 10px; }
+.quick-config-live { padding-bottom: 12px; }
+.quick-config-live summary { cursor: pointer; color: var(--amber); }
+.quick-config-live p { margin: 8px 0; font-size: 12px; color: var(--muted); }
+.quick-config-live .field { margin: 10px 0 0; }
+.quick-config-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.quick-config-actions small { flex: 1; min-width: 160px; font-size: 12px; }
+.quick-config-actions button { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--surface2); }
+.quick-config-actions button.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+@media (max-width: 800px) {
+  .quick-config-layout { grid-template-columns: minmax(0, 1fr); }
+  .quick-config-preview { position: static; }
+  .quick-config-header, .quick-config-scroll, .quick-config-footer { padding-left: 16px; padding-right: 16px; }
+}
+@media (max-width: 480px) {
+  .quick-config-fields { grid-template-columns: minmax(0, 1fr); }
+  .quick-config-tabs button { font-size: 12px; }
 }

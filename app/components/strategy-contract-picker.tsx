@@ -10,11 +10,11 @@ export function StrategyContractPicker({selected,onChange,maxNotional,marginLeve
  <details><summary>搜索并选择合约 · 已选 {selected.length}</summary><input aria-label="搜索币安合约" placeholder="搜索合约，例如 NEARUSDT" value={query} onChange={e=>setQuery(e.target.value)} />
  <div style={{maxHeight:240,overflowY:"auto"}}>{matches.slice(0,100).map(r=><label key={r.symbol} style={{display:"block"}}><input type="checkbox" checked={selected.includes(r.symbol)} disabled={!selected.includes(r.symbol)&&selected.length>=100} onChange={e=>onChange(e.target.checked?[...selected,r.symbol]:selected.filter(s=>s!==r.symbol))} />{r.symbol} · {r.name}</label>)}</div><p>匹配 {matches.length} 个，最多选择100个。仅扫描人工选择的合约，不按成交量排名筛除。</p></details>
  {error&&<p role="alert">{error}</p>}<button type="button" onClick={()=>setRevision(r=>r+1)}>刷新合约列表</button>
- {selected.length>0&&<div aria-label="最小合规订单参考"><p>按缓存价格估算，提交时重新核验。数量、名义金额与保证金分别显示。</p>{selected.map(symbol=>{
+ {selected.length>0&&<details aria-label="最小合规订单参考"><summary>查看最小订单与保证金参考</summary><p>按缓存价格估算，提交时重新核验。数量、名义金额与保证金分别显示。</p>{selected.map(symbol=>{
    const row=rows.find(r=>r.symbol===symbol);
    try{if(!row)throw Error();const order=minimumCompliantOrder(row.price,row),margin=order.notional/marginLeverage;
     return <p key={symbol}>{symbol} · 最小数量 {order.quantity} · 名义约 {order.notional.toFixed(6)} USDT · 保证金约 {Number.isFinite(margin)?margin.toFixed(6):"—"} USDT{order.notional>maxNotional+1e-8?" · 超过下单预算上限，无法下单":""}</p>;
    }catch{return <p key={symbol}>{symbol} · 等待有效的缓存价格和合约规则</p>;}
- })}</div>}
+ })}</details>}
  </div>;
 }
