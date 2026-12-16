@@ -10,6 +10,7 @@ import type {StrategyBinding} from "./strategy-paper-pipeline";
 import {tradingAssert} from "./unified-trading-policy";
 import {loadQuickStrategyMarket} from "./quick-strategy-market";
 import {QUICK_TREND_MODEL,quickTrendSignal,type QuickMarketRow,type QuickSignal} from "./quick-three-minute";
+import {recordFlatLiveFillCoverage} from './live-fill-coverage';
 
 export async function runBoundLiveStrategies(strategyId?:number){
  const bindings=(await env.DB.prepare("SELECT b.* FROM strategy_execution_bindings b JOIN strategies s ON s.id=b.strategy_id WHERE b.environment='LIVE' AND s.strategy_type='SIMPLE_REBOUND' AND (? IS NULL OR b.strategy_id=?) ORDER BY coalesce(b.last_seen,0),b.strategy_id LIMIT 10").bind(strategyId??null,strategyId??null).all<StrategyBinding>()).results;
@@ -42,6 +43,7 @@ export async function runBoundLiveStrategies(strategyId?:number){
     tradingAssert(Number.isFinite(wallet.availableBalance)&&wallet.availableBalance>=0,"币安可用保证金异常或为负，无法新增风险");
     const day=new Date(now).toISOString().slice(0,10);
     await env.DB.prepare(`INSERT INTO strategy_live_account_snapshots(owner_email,account_id,day_key,opening_equity,peak_equity,equity,available,position_count,seen,position_keys_json) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_email,account_id) DO UPDATE SET opening_equity=CASE WHEN day_key=excluded.day_key THEN opening_equity ELSE excluded.equity END,peak_equity=CASE WHEN day_key=excluded.day_key THEN MAX(peak_equity,excluded.equity) ELSE excluded.equity END,day_key=excluded.day_key,equity=excluded.equity,available=excluded.available,position_count=excluded.position_count,seen=excluded.seen,position_keys_json=excluded.position_keys_json WHERE strategy_live_account_snapshots.seen<=excluded.seen`).bind(binding.owner_email,binding.account_id,day,wallet.totalMarginBalance,wallet.totalMarginBalance,wallet.totalMarginBalance,wallet.availableBalance,book.positions.length,observedAt,JSON.stringify(book.positions.map(p=>`${p.symbol}:${p.positionSide}`))).run();
+    await recordFlatLiveFillCoverage(env.DB,binding.owner_email,binding.account_id);
    }
    if(!binding.enabled||archived){decisions.push({symbol:"*",outcome:"PAUSED",reason:"停止新增风险，已有 DESK 仓位继续保护"});}
    else{
