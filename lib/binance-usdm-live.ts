@@ -1820,6 +1820,7 @@ export async function getLivePositionSnapshots(
 export async function getLiveAccountPositionSnapshots(
   credentials: { apiKey: string; secretKey: string },
 ) {
+  const verificationStartedAt = performance.now();
   const positions = await signedLiveRequest<LivePositionRiskRow[]>(
     credentials,
     "GET",
@@ -1831,7 +1832,7 @@ export async function getLiveAccountPositionSnapshots(
     throw new BinanceLiveError("Binance 实盘仓位返回格式异常", 502);
   const normalized = normalizeLiveAccountPositionSnapshots(positions.data);
   return {
-    reduceVerification: reducePositionVerifications.capture(credentials, normalized),
+    reduceVerification: reducePositionVerifications.capture(credentials, normalized, verificationStartedAt),
     hedgeMode: positions.data.some((row) => row.positionSide !== "BOTH"),
     positions: normalized.map(
       (position) => ({

@@ -68,6 +68,8 @@ test('verification is opaque, credential/direction-bound, immutable, single use 
   assert.equal(store.consume(paired,keys,'AAAUSDT','SHORT').quantity,3);
   assert.equal(store.consume(paired,keys,'AAAUSDT','LONG').quantity,200);
   const expired=store.capture(keys,[p]);now=251;assert.equal(store.consume(expired,keys,'AAAUSDT','LONG'),undefined);
+  const slowResponse=store.capture(keys,[p],0);assert.equal(store.consume(slowResponse,keys,'AAAUSDT','LONG'),undefined);
+  const invalid=store.capture(keys,[p],NaN);assert.equal(store.consume(invalid,keys,'AAAUSDT','LONG'),undefined);
 });
 
 test('a slow required verification is measured from the original decision, never hidden to claim 20ms',async()=>{

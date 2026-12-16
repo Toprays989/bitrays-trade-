@@ -10,10 +10,10 @@ export function createReducePositionVerificationStore(now = () => performance.no
     consumed: Set<string>;
   }>();
   return {
-    capture(credentials: object, positions: NormalizedLivePositionSnapshot[]) {
+    capture(credentials: object, positions: NormalizedLivePositionSnapshot[], observedAt = now()) {
       const token = Object.freeze({});
       receipts.set(token, {
-        credentials, at: now(), positions: positions.map(p => ({ ...p })),
+        credentials, at: observedAt, positions: positions.map(p => ({ ...p })),
         consumed: new Set(),
       });
       return token;
@@ -22,7 +22,7 @@ export function createReducePositionVerificationStore(now = () => performance.no
       const receipt = token && receipts.get(token);
       if (!receipt || receipt.credentials !== credentials) return;
       const age = now() - receipt.at;
-      if (age < 0 || age > 250) { receipts.delete(token!); return; }
+      if (!Number.isFinite(age) || age < 0 || age > 250) { receipts.delete(token!); return; }
       const key = `${symbol}:${side}`;
       if (receipt.consumed.has(key)) return;
       const matches = receipt.positions.filter(p => p.symbol === symbol && p.positionSide === side);
