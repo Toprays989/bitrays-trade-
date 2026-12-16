@@ -51,3 +51,15 @@ test("proxy retains explicit lower limits and clamps oversized configuration", (
   assert.equal(probe("800").admissionLimitPerMinute, 760);
   assert.equal(probe("5000").admissionLimitPerMinute, 1250);
 });
+
+test("proxy charges each dispatched trading request once and preserves valid exchange samples", () => {
+  const child = spawnSync(process.execPath, ["tests/helpers/weight-limit-proxy-probe.mjs"], {
+    env: {...process.env, WEIGHT_ACCOUNTING_PROBE: "1"}, encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  const output = child.stdout.split("\n").find(line => line.startsWith("ACCOUNTING="));
+  assert.deepEqual(JSON.parse(output.slice("ACCOUNTING=".length)), {
+    dispatched: 9,
+    samples: [[1,35],[41,35],[46,35],[47,36],[48,1],[48,1],[49,2],[50,2],[51,3]],
+  });
+});

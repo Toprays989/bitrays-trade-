@@ -206,6 +206,7 @@ let exchangeInfoUpdatedAt = 0;
 let exchangeInfoPromise = null;
 let globalLiquidationPage = null;
 let globalLiquidationPagePromise = null;
+const observedMarkets = new Map();
 let observedUsedWeight = 0;
 let observedWeightAt = 0;
 let observedOrderCount10s = 0;
@@ -421,10 +422,11 @@ function pruneWeightWindow(now = Date.now()) {
     restRateLimitEvents.length &&
     restRateLimitEvents[0].at <= now - 6 * WEIGHT_WINDOW_MS
   ) restRateLimitEvents.shift();
-  if (observedWeightAt <= now - WEIGHT_WINDOW_MS) {
-    observedUsedWeight = 0;
-    observedWeightAt = 0;
+  for (const [market, sample] of observedMarkets) {
+    if (sample.at <= now - WEIGHT_WINDOW_MS) observedMarkets.delete(market);
   }
+  observedUsedWeight = Math.max(0, ...Array.from(observedMarkets.values(), sample => sample.used));
+  observedWeightAt = Math.max(0, ...Array.from(observedMarkets.values(), sample => sample.at));
   if (observedOrderCountAt <= now - WEIGHT_WINDOW_MS) {
     observedOrderCount10s = 0;
     observedOrderCount1m = 0;
@@ -490,7 +492,12 @@ function estimatedWeight(pathname, searchParams, method = "GET") {
   if (pathname === "/fapi/v1/userTrades") return 5;
   if (pathname === "/fapi/v1/income") return 30;
   if (pathname === "/fapi/v1/positionSide/dual") return 30;
-  if (["/fapi/v1/order", "/fapi/v1/order/test", "/fapi/v1/leverage"].includes(pathname)) return 5;
+  if (pathname === "/fapi/v1/openOrders" && normalizedMethod === "GET") return hasSymbol ? 1 : 40;
+  if (pathname === "/fapi/v1/accountConfig" && normalizedMethod === "GET") return 5;
+  if (pathname === "/fapi/v1/leverageBracket" && normalizedMethod === "GET") return 1;
+  if (["/fapi/v1/marginType", "/fapi/v1/leverage"].includes(pathname) && normalizedMethod === "POST") return 1;
+  if (pathname === "/fapi/v1/order" && ["GET", "DELETE"].includes(normalizedMethod)) return 1;
+  if (["/fapi/v1/order", "/fapi/v1/order/test"].includes(pathname) && normalizedMethod === "POST") return 0;
   return 20;
 }
 
@@ -507,7 +514,8 @@ function reserveWeight(method, pathname, searchParams, criticalOverride = false)
     observationUsedWeight,
     totalLocalUsedWeight,
     observedUsedWeight,
-    requestWeight: weight,
+    // A zero-IP-weight order still requires admission headroom.
+    requestWeight: weight === 0 && method === "POST" ? 1 : weight,
     tradingAdmissionLimit: TRADING_ADMISSION_LIMIT,
     tradingHardLimit: TRADING_WEIGHT_LIMIT,
     observationLimit: OBSERVATION_WEIGHT_LIMIT,
@@ -519,7 +527,7 @@ function reserveWeight(method, pathname, searchParams, criticalOverride = false)
     projectHardLimit: PROJECT_WEIGHT_LIMIT,
     criticalOverride,
   });
-  if (weight === 0) {
+  if (weight === 0 && method === "GET") {
     recordStat(method, pathname, "upstreamRequests");
     return {
       allowed: true,
@@ -586,18 +594,26 @@ function reserveFuturesDataRequest(method, pathname, now = Date.now()) {
   return reservation;
 }
 
-function updateObservedWeight(upstream) {
-  const used = Number(upstream.headers.get("x-mbx-used-weight-1m"));
-  if (Number.isFinite(used) && used >= 0) {
-    observedUsedWeight = used;
-    observedWeightAt = Date.now();
+function counterHeader(headers, name) {
+  const raw = headers.get(name);
+  if (!raw || !/^[0-9]+$/.test(raw)) return NaN;
+  const counter = Number(raw);
+  return Number.isSafeInteger(counter) ? counter : NaN;
+}
+
+function updateObservedWeight(upstream, market = "live") {
+  const used = counterHeader(upstream.headers, "x-mbx-used-weight-1m");
+  if (Number.isFinite(used)) {
+    const now = Date.now();
+    const serverDate = Date.parse(upstream.headers.get("date") ?? "");
+    const minute = Math.floor((Number.isFinite(serverDate) ? serverDate : now) / WEIGHT_WINDOW_MS);
+    const previous = observedMarkets.get(market);
+    if (!previous || minute > previous.minute || (minute === previous.minute && used >= previous.used)) {
+      observedMarkets.set(market, { minute, used, at: now });
+    }
   }
-  const orderCount10s = Number(
-    upstream.headers.get("x-mbx-order-count-10s"),
-  );
-  const orderCount1m = Number(
-    upstream.headers.get("x-mbx-order-count-1m"),
-  );
+  const orderCount10s = counterHeader(upstream.headers, "x-mbx-order-count-10s");
+  const orderCount1m = counterHeader(upstream.headers, "x-mbx-order-count-1m");
   if (
     (Number.isFinite(orderCount10s) && orderCount10s >= 0) ||
     (Number.isFinite(orderCount1m) && orderCount1m >= 0)
@@ -781,7 +797,7 @@ async function fetchPayload(environment, path, method, headers, pathname, search
     headers,
     signal: AbortSignal.timeout(UPSTREAM_REQUEST_TIMEOUT_MS),
   });
-  updateObservedWeight(upstream);
+  updateObservedWeight(upstream, environment);
   const body = await readUpstreamBody(upstream);
   if (
     environment === "live" &&
@@ -1883,6 +1899,10 @@ function metricsPayload() {
       admissionLimitPerMinute: TRADING_ADMISSION_LIMIT,
       safetyReserve: TRADING_WEIGHT_LIMIT - TRADING_ADMISSION_LIMIT,
       localEstimatedWeight: localWeight,
+      localCurrentUtcMinuteWeight: restWeightEvents.reduce((sum, event) =>
+        event.at >= now - now % WEIGHT_WINDOW_MS ? sum + event.weight : sum, 0),
+      binanceWeightObservedAt: observedWeightAt || null,
+      binanceWeightByMarket: Object.fromEntries(observedMarkets),
       projectHardLimitPerMinute: PROJECT_WEIGHT_LIMIT,
       projectTradingAdmissionLimitPerMinute:
         PROJECT_TRADING_ADMISSION_LIMIT,
