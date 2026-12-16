@@ -45,9 +45,14 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
     paperCheck(a, "虚拟账户不存在");
     paperCheck(a.status === "ACTIVE" || !!input.reason, "虚拟账户已暂停");
     const positions = (await db.prepare("SELECT * FROM paper_positions WHERE paper_account_id=? AND status='OPEN'").bind(a.id).all<ManagedPosition>()).results;
-    const p = positions.find(p => p.symbol === input.symbol);
+    const directionalEntry = !input.reason && managerKey !== 'MANUAL' && input.exitPolicy?.model === 'QUICK_TREND_15M';
+    const sameSymbol = positions.filter(p => p.symbol === input.symbol);
+    const p = input.reason ? sameSymbol.find(p => p.id === input.positionId) : directionalEntry ? sameSymbol.find(p => p.direction === input.direction) : sameSymbol[0];
     const manualOverride=input.reason==="MANUAL_CLOSE"&&managerKey==="MANUAL";
     paperCheck(!p||p.manager_key===managerKey||manualOverride,"该合约由其他策略或人工持仓管理，请先结束原仓位");
+    paperCheck(manualOverride || sameSymbol.every(p => p.manager_key === managerKey),"该合约已有其他管理者的仓位");
+    paperCheck(input.reason || directionalEntry || sameSymbol.length <= 1,"双向仓位须按仓位编号分别退出");
+    paperCheck(!directionalEntry || !p,"该策略同方向已有持仓，不能重复入场");
     const competing=await db.prepare("SELECT id FROM paper_orders WHERE paper_account_id=? AND symbol=? AND status='NEW' AND manager_key<>? LIMIT 1").bind(a.id,input.symbol,managerKey).first();
     paperCheck(!competing||manualOverride,"该合约已有其他管理者的挂单");
     if(p&&managerKey!=="MANUAL")paperCheck(p.config_version===input.configVersion,"已有仓位使用其他策略版本，不能混合加仓");
@@ -72,7 +77,8 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
       if(managerKey!=="MANUAL"){
         const binding=await db.prepare("SELECT policy_json FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND environment='PAPER' AND account_id=? AND enabled=1 AND revision=? AND config_version=? AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')").bind(input.strategyId??null,input.owner,input.accountId,input.bindingRevision??null,input.configVersion??null).first<{policy_json:string}>();
         paperCheck(binding,"策略已暂停或执行绑定发生变化");
-        const policy=JSON.parse(binding.policy_json) as {maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;allowedSymbols:string[]};
+        const policy=JSON.parse(binding.policy_json) as {model?:string;maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;allowedSymbols:string[]};
+        paperCheck(!directionalEntry || policy.model==='QUICK_TREND_15M',"双向开仓仅支持趋势快单策略");
         paperCheck(policy.allowedSymbols.includes(input.symbol),'品种不在策略允许范围');
         paperCheck([policy.maxPositions,policy.orderNotionalUsdt,policy.maxGrossNotionalUsdt].every(v=>Number.isFinite(v)&&v>0),"策略风险预算无效");
         const ownedWaiting=(await db.prepare("SELECT symbol,quantity,limit_price FROM paper_orders WHERE paper_account_id=? AND manager_key=? AND status='NEW' AND id<>?").bind(a.id,managerKey,pending?.id??-1).all<{symbol:string;quantity:number;limit_price:number}>()).results;
@@ -92,7 +98,7 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
       SELECT ?,?,?,?,?,?,?,? FROM paper_accounts WHERE id=? AND owner_email=? AND revision=? AND (? IS NULL OR EXISTS(SELECT 1 FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='PAPER' AND revision=? AND config_version=? AND enabled=1 AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED'))) AND (? IS NULL OR EXISTS(SELECT 1 FROM paper_positions p WHERE p.id=? AND p.owner_email=? AND p.status='OPEN' AND p.revision=?))`,
       [eventId,requestKey,a.id,clientId,intentJson,queued?0:delta.gross,queued?0:delta.fee,now,a.id,input.owner,a.revision,input.reason?null:input.bindingRevision??null,input.strategyId??null,input.owner,input.accountId,input.bindingRevision??null,input.configVersion??null,input.reason?input.positionId??null:null,input.positionId??null,input.owner,input.positionRevision??null])];
     if(input.managementState&&p)statements.push(q(`UPDATE paper_positions SET management_state_json=? WHERE id=? AND ${gate}`,[JSON.stringify(input.managementState),p.id,eventId]));
-    if(input.reason)statements.push(q(`UPDATE paper_orders SET status='CANCELED',updated_at=? WHERE paper_account_id=? AND symbol=? AND status='NEW' AND ${gate}`,[now,a.id,input.symbol,eventId]));
+    if(input.reason)statements.push(q(`UPDATE paper_orders SET status='CANCELED',updated_at=? WHERE paper_account_id=? AND symbol=? AND direction=? AND manager_key=? AND status='NEW' AND ${gate}`,[now,a.id,input.symbol,p!.direction,p!.manager_key,eventId]));
     if (pending) {
       statements.push(q(`UPDATE paper_orders SET status='FILLED',filled_quantity=quantity,average_price=?,fee_usdt=?,realized_pnl_usdt=?,position_id=?,updated_at=? WHERE id=? AND status='NEW' AND ${gate}`,
         [input.price,delta.fee,delta.gross,p?.id??null,now,pending.id,eventId]));
@@ -112,12 +118,11 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
           [quantity,same?delta.newPrice:p.entry_price,delta.gross,quantity>0?"OPEN":"CLOSED",quantity>0?null:input.reason??"OPPOSITE_ORDER",now,p.id,eventId]));
       }
       if (!p || (p.direction !== input.direction && delta.newQuantity > 0)) {
-        statements.push(q(`INSERT INTO paper_positions(owner_email,paper_account_id,symbol,direction,quantity,entry_price,take_profit_plan_json,stop_loss_plan_json,status,opened_at,updated_at)
-          SELECT ?,?,?,?,?,?,?,?,'OPEN',?,? WHERE ${gate}`,
-        [input.owner,a.id,input.symbol,input.direction,delta.newQuantity,input.price,JSON.stringify(input.takeProfitPlan??[]),JSON.stringify(input.stopLossPlan??[]),now,now,eventId]));
+        statements.push(q(`INSERT INTO paper_positions(owner_email,paper_account_id,symbol,direction,quantity,entry_price,take_profit_plan_json,stop_loss_plan_json,status,opened_at,updated_at,manager_key,strategy_id,config_version,exit_policy_json)
+          SELECT ?,?,?,?,?,?,?,?,'OPEN',?,?,?,?,?,? WHERE ${gate}`,
+        [input.owner,a.id,input.symbol,input.direction,delta.newQuantity,input.price,JSON.stringify(input.takeProfitPlan??[]),JSON.stringify(input.stopLossPlan??[]),now,now,managerKey,input.strategyId??null,input.configVersion??null,JSON.stringify(input.exitPolicy??{}),eventId]));
       }
-      statements.push(q(`UPDATE paper_orders SET position_id=coalesce(position_id,(SELECT id FROM paper_positions WHERE paper_account_id=? AND symbol=? AND status='OPEN')) WHERE client_order_id=? AND ${gate}`,[a.id,input.symbol,clientId,eventId]));
-      if(!p||(p.direction!==input.direction&&delta.newQuantity>0))statements.push(q(`UPDATE paper_positions SET manager_key=?,strategy_id=?,config_version=?,exit_policy_json=? WHERE paper_account_id=? AND symbol=? AND status='OPEN' AND ${gate}`,[managerKey,input.strategyId??null,input.configVersion??null,JSON.stringify(input.exitPolicy??{}),a.id,input.symbol,eventId]));
+      statements.push(q(`UPDATE paper_orders SET position_id=coalesce(position_id,(SELECT id FROM paper_positions WHERE paper_account_id=? AND symbol=? AND direction=? AND status='OPEN')) WHERE client_order_id=? AND ${gate}`,[a.id,input.symbol,input.direction,clientId,eventId]));
     }
     statements.push(q(`UPDATE paper_orders SET manager_key=?,exit_policy_json=? WHERE client_order_id=? AND ${gate}`,[managerKey,JSON.stringify({...input.exitPolicy,...(managerKey!=="MANUAL"&&!input.reason?{entryBindingRevision:input.bindingRevision}: {})}),clientId,eventId]));
     statements.push(q(`UPDATE paper_accounts SET balance_usdt=?,available_balance_usdt=?,ledger_opening_balance_usdt=coalesce(ledger_opening_balance_usdt,balance_usdt),revision=revision+1,updated_at=? WHERE id=? AND ${gate}`,

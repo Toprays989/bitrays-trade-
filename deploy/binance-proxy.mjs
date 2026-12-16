@@ -1,4 +1,5 @@
 import http from "node:http";
+import { createFundingHistoryCache } from "./funding-history-cache.mjs";
 import { createHash } from "node:crypto";
 import {
   evaluatePartitionedRestWeightReservation,
@@ -1937,6 +1938,13 @@ function metricsPayload() {
   };
 }
 
+const fundingHistory = createFundingHistoryCache(async (symbol, startTime, endTime) => {
+  const params = new URLSearchParams({symbol,startTime:String(startTime),endTime:String(endTime),limit:'200'});
+  const payload = await fetchPayload('live',`/fapi/v1/fundingRate?${params}`,'GET',{accept:'application/json'},'/fapi/v1/fundingRate',params);
+  if(payload.status!==200)throw Error('资金费公共历史暂不可用');
+  return JSON.parse(payload.body.toString('utf8'));
+});
+
 async function forward(request, response) {
   try {
     const incoming = new URL(request.url || "/", "http://binance-proxy");
@@ -1945,6 +1953,13 @@ async function forward(request, response) {
       return json(response, 200, { ok: true, websocketConnected: marketSocket?.readyState === WebSocket.OPEN, marketAgeMs: marketLastMessageAt ? Date.now() - marketLastMessageAt : null });
     if (incoming.pathname === "/metrics") return json(response, 200, metricsPayload());
     if (incoming.pathname === "/market/mark-prices") return handleMarkPrices(incoming, response);
+    if (incoming.pathname === '/market/funding-history') {
+      try {
+        const rows=await fundingHistory(incoming.searchParams.get('symbol')??'',Number(incoming.searchParams.get('startTime')),Number(incoming.searchParams.get('endTime')));
+        recordStat('GET','/market/funding-history','cacheServed');
+        return json(response,200,{source:'SYSTEM_FUNDING_HISTORY_CACHE',rows});
+      }catch{return json(response,503,{error:'系统资金费历史尚不完整，暂不归属净收益'});}
+    }
     if (incoming.pathname === "/market/strategy-klines") {
       const symbols=[...new Set((incoming.searchParams.get("symbols")||"").split(",").filter(Boolean))];
       if(!symbols.length||symbols.length>100||symbols.some(s=>!/^[A-Z0-9]{2,25}USDT$/.test(s)))return json(response,400,{error:"请选择有效的合约"});

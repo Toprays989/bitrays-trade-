@@ -55,11 +55,14 @@ export async function runBoundLiveStrategies(strategyId?:number){
     }else market??=await loadSimpleReboundMarketRows();
     const slots=Array.from({length:5},(_,i)=>owned[i]?{slotId:i+1,symbol:(JSON.parse(owned[i].config)).symbol,entryPrice:(JSON.parse(owned[i].state)).leg?.price??1,openedAtMs:Date.now()}:null);
     const ownedSymbols=new Set(owned.map(o=>JSON.parse(o.config).symbol as string));
-    const signal=policy.model===QUICK_TREND_MODEL?{orderPlans:quick!.filter(row=>policy.allowedSymbols.includes(row.symbol)&&!ownedSymbols.has(row.symbol)).map(row=>quickTrendSignal(row)).filter((s):s is QuickSignal=>!!s)}:runSimpleReboundCycle({market:market!.filter(row=>policy.allowedSymbols.includes(row.symbol)),slots,nowMs:Date.now()});
-    let queued=0;
+    const ownedDirections=new Set(owned.map(o=>{const p=JSON.parse(o.config);return `${p.symbol}:${p.side}`;}));
+    const signal=policy.model===QUICK_TREND_MODEL?{orderPlans:quick!.filter(row=>policy.allowedSymbols.includes(row.symbol)).map(row=>quickTrendSignal(row)).filter((s):s is QuickSignal=>!!s&&!ownedDirections.has(`${s.symbol}:${s.direction}`))}:runSimpleReboundCycle({market:market!.filter(row=>policy.allowedSymbols.includes(row.symbol)),slots,nowMs:Date.now()});
+    const reservedSymbols=new Set(ownedSymbols);
     for(const candidate of signal.orderPlans){
-     if(queued>=Math.max(0,policy.maxPositions-owned.length)){decisions.push({symbol:"*",outcome:"WAIT",reason:"策略仓位及在途订单席位已满"});break;}
+     if(!reservedSymbols.has(candidate.symbol)&&reservedSymbols.size>=policy.maxPositions){decisions.push({symbol:candidate.symbol,outcome:"WAIT",reason:"策略持仓合约席位已满"});continue;}
      try{
+      tradingAssert(!ownedSymbols.has(candidate.symbol)||context.credential.positionMode==='HEDGE',"保留反向仓需要 Binance 双向持仓模式；本次未下单");
+      if(ownedSymbols.has(candidate.symbol))tradingAssert(await env.DB.prepare('SELECT id FROM strategy_directional_rollout WHERE id=1 AND live_enabled=1').first(),"双向仓位发布校验尚未完成，原仓位继续保护");
       const fast="candleAt" in candidate?candidate:undefined;
       const source=fast?{eventAtMs:fast.signalAt}:market!.find(row=>row.symbol===candidate.symbol);tradingAssert(source?.eventAtMs,"缺少缓存行情时间");
       const rule=await deskRule("BINANCE_USDM",candidate.symbol);
@@ -68,10 +71,10 @@ export async function runBoundLiveStrategies(strategyId?:number){
       tradingAssert(built.plan.cap<=context.credential.maxOrderNotionalUsdt,`执行预留名义金额 ${Number(built.plan.cap.toFixed(6))} USDT 超过密钥单笔上限 ${context.credential.maxOrderNotionalUsdt} USDT（策略单笔上限 ${policy.orderNotionalUsdt} USDT），未下单`);
       const admitted=await reserveStrategyLivePlan(env.DB,{owner:binding.owner_email,accountId:binding.account_id,credentialIv:context.credential.apiKeyIv,signalId,strategyId:binding.strategy_id,configVersion:binding.config_version,bindingRevision:binding.revision,policy,...built,reservePercent:context.account.reservePercent,equityLimit:context.account.equityLimit,maxSymbolMarginPercent:context.account.maxSymbolMarginPercent,dailyLossLimitPercent:context.account.dailyLossLimitPercent});
       decisions.push({symbol:candidate.symbol,outcome:admitted.replayed?"DUPLICATE":"QUEUED",reason:`DESK #${admitted.id} 已预留预算，等待实盘执行与成交对账`});
-      if(!admitted.replayed)queued++;
+      if(!admitted.replayed)reservedSymbols.add(candidate.symbol);
      }catch(error){decisions.push({symbol:candidate.symbol,outcome:"BLOCKED",reason:error instanceof Error?error.message:"准入失败"});}
     }
-    if(!signal.orderPlans.length)decisions.push({symbol:"*",outcome:"WAIT",reason:owned.length>=policy.maxPositions?"策略仓位及在途订单席位已满":policy.model===QUICK_TREND_MODEL?"等待完整15分钟K线缓存或明确趋势":"允许品种暂无新信号"});
+    if(!signal.orderPlans.length)decisions.push({symbol:"*",outcome:"WAIT",reason:policy.model===QUICK_TREND_MODEL?"等待新方向趋势；已有同方向仓位或完整K线尚未就绪":"允许品种暂无新信号"});
    }
   }catch(error){decisions.push({symbol:"*",outcome:"BLOCKED",reason:error instanceof Error?error.message:"实盘策略检查失败"});}
   const result={environment:"LIVE",strategyId:binding.strategy_id,decisions};

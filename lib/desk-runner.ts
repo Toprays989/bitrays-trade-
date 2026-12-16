@@ -191,9 +191,9 @@ async function run(row: Row) {
         lookup: (ticket) => lookup(c, p, ticket, s),
         prepare: async (ticket) => {
           await authorize(row.owner, p, row.credential_iv, true, true);
-          const peer = p.venue === "KRAKEN_FUTURES" ? await peerPlan(row.owner, p, row.id) : undefined;
-          check(!peer?.state.ticket && !peer?.state.protectionTicket, "同合约委托待核对");
-          return prepareExecution(c, p, s, ticket, rule, peer?.state.leg);
+          const peer = await peerPlan(row.owner, p, row.id);
+          check(p.venue==='BINANCE_USDM'||!peer?.state.ticket && !peer?.state.protectionTicket, "同合约委托待核对");
+          return prepareExecution(c, p, s, ticket, rule, peer?.state.leg,[peer?.state.ticket?.id,peer?.state.protectionTicket?.id].filter((x):x is string=>!!x),peer?.config);
         },
       });
       let result: Awaited<ReturnType<typeof lookup>>;
@@ -239,11 +239,8 @@ async function run(row: Row) {
       const ticket = nextTicket(p, s, rule);
       if (ticket) {
         await authorize(row.owner, p, row.credential_iv, true, ticket.close);
-        const peer =
-          p.venue === "KRAKEN_FUTURES"
-            ? await peerPlan(row.owner, p, row.id)
-            : undefined;
-        if (peer?.state.ticket) {
+        const peer = await peerPlan(row.owner, p, row.id);
+        if (peer?.state.ticket && (p.venue!=='BINANCE_USDM'||peer.config.side===ticket.side)) {
           s.error = ticket.close
             ? "同合约委托核对中，暂缓平仓"
             : "同合约委托核对中，本次未开仓";
@@ -279,6 +276,8 @@ async function run(row: Row) {
           ticket,
           rule,
           peer?.state.leg,
+          [peer?.state.ticket?.id,peer?.state.protectionTicket?.id].filter((x):x is string=>!!x),
+          peer?.config,
         );
         await authorize(row.owner, p, row.credential_iv, true, ticket.close);
         check(Date.now() - rule.time < 15000, "行情已过期，请重新确认");

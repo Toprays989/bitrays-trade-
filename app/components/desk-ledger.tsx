@@ -262,13 +262,14 @@ export function DeskLedger({
                 );
                 return values.length ? (
                   <span className="trade-total" key={u}>
-                    {profit ? "已实现毛盈亏" : "浮动盈亏"}　
+                    {u==='USD'?'Kraken':'Binance'} · {profit ? "已实现毛盈亏（未扣费用）" : "浮动盈亏"}　
                     {pnl(values.reduce((sum, x) => sum + (x.gross ?? 0), 0))}{" "}
                     {u}　
                   </span>
                 ) : null;
               })}
           </div>
+          {profit&&<p className="quick-config-note">按交易所及币种分别统计，毛盈亏未扣手续费与资金费。最终盈利或亏损以各计划已结算净盈亏为准；结算中的记录不视为零费用。</p>}
           <div
             className="data-table"
             role="region"

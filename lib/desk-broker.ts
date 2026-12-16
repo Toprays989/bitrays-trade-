@@ -22,6 +22,7 @@ import {
 } from "./binance-usdm-live";
 import { submitLiveReduceMarketOrder } from "./execution/exchange-order-gateway";
 import { confirmMissingDeskEntry, runPreparedDeskEntry } from "./desk-missing-order";
+import { checkDeskDirectionalBook } from "./desk-direction-book";
 import {
   cancelBinanceSpotOrder,
   getBinanceSpotAccount,
@@ -67,6 +68,8 @@ export async function prepareExecution(
   t: Ticket,
   r: Market,
   peer?: Leg,
+  peerClientIds: string[] = [],
+  peerSettings?: Pick<Plan,'leverage'|'margin'>,
 ) {
   await assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK");
   const symbol = p.symbol;
@@ -177,18 +180,9 @@ export async function prepareExecution(
     }),
   ]);
   const positions = book.positions.filter((x) => x.symbol === symbol);
-  check(Array.isArray(orders.data) && orders.data.every((raw) => {
-    const o = raw as { clientOrderId?: string };
-    return t.close && s.ticket && !s.ticket.close && o.clientOrderId === s.ticket.id;
-  }), "币安已有其他挂单");
-  check(
-    t.close
-      ? positions.length === 1 &&
-          positions[0].positionSide === t.side &&
-          positions[0].quantity === s.leg?.left
-      : !positions.length,
-    "币安实际持仓与计划不符",
-  );
+  if(!t.close&&peerSettings)check(p.leverage===peerSettings.leverage&&p.margin===peerSettings.margin,'同合约多空共享杠杆与保证金模式，须与已有反向仓保持一致');
+  check(Array.isArray(orders.data),"币安挂单回报无效");
+  checkDeskDirectionalBook({plan:p,state:s,ticket:t,positions,hedgeMode:book.hedgeMode,orders:orders.data as {clientOrderId?:string;positionSide?:string}[],peer,peerClientIds});
   const common = {
     symbol,
     positionSide: t.side,
@@ -295,11 +289,12 @@ export async function lookup(c: Account, p: Plan, t: Ticket, state?: State) {
     if (c.exchange === "BINANCE_USDM" && state && error instanceof BinanceLiveError && error.status === 400 && error.code === -2013) {
       const confirmed = await confirmMissingDeskEntry({ ticket: t, hasPosition: !!state.leg, hasProtection: !!state.protectionTicket, now: Date.now(), inspect: async () => {
         const params = { symbol: p.symbol, startTime: t.sent - 60_000, endTime: Date.now(), limit: 1000 };
-        const orders = await signedLiveRequest<unknown[]>(keys, "GET", "/fapi/v1/allOrders", params);
-        const trades = await signedLiveRequest<unknown[]>(keys, "GET", "/fapi/v1/userTrades", params);
-        const positions = await signedLiveRequest<{ positionAmt: string }[]>(keys, "GET", "/fapi/v3/positionRisk", { symbol: p.symbol });
+        const orders = await signedLiveRequest<{clientOrderId?:string;positionSide?:string}[]>(keys, "GET", "/fapi/v1/allOrders", params);
+        const trades = await signedLiveRequest<{positionSide?:string}[]>(keys, "GET", "/fapi/v1/userTrades", params);
+        const positions = await signedLiveRequest<{ positionAmt: string;positionSide?:string }[]>(keys, "GET", "/fapi/v3/positionRisk", { symbol: p.symbol });
         check(Array.isArray(orders.data) && orders.data.length < 1000 && Array.isArray(trades.data) && trades.data.length < 1000 && Array.isArray(positions.data), "缺单核对资料不完整，继续保留预留");
-        return { orders: orders.data, trades: trades.data, quantities: positions.data.map(x => Number(x.positionAmt)) };
+        const opposite=p.strategy?.exitPolicy?.model==='QUICK_TREND_15M'?(t.side==='LONG'?'SHORT':'LONG'):'';
+        return { orders: orders.data.filter(x=>x.clientOrderId===t.id||x.positionSide!==opposite), trades: trades.data.filter(x=>x.positionSide!==opposite), quantities: positions.data.filter(x=>x.positionSide!==opposite).map(x => Number(x.positionAmt)) };
       } });
       if (confirmed) return { status: "REJECTED", filled: 0, price: 0, id: null };
     }

@@ -30,9 +30,7 @@ export async function runQuickPaperPipeline(db:PaperDb,binding:StrategyBinding,m
   tradingAssert(binding.environment==="PAPER","虚拟策略拒绝实盘环境");
   const policy=parseStrategyRiskPolicy(JSON.parse(binding.policy_json)),decisions:{symbol:string;outcome:string;reason:string}[]=[];
   if(!binding.enabled)return {environment:"PAPER",decisions,paused:true};
-  let occupiedSlots=(await db.prepare("SELECT COUNT(*) AS n FROM paper_positions p JOIN paper_accounts a ON a.id=p.paper_account_id WHERE p.owner_email=? AND a.account_id=? AND p.manager_key=? AND p.status='OPEN'").bind(binding.owner_email,binding.account_id,`STRATEGY:${binding.strategy_id}`).first<{n:number}>())?.n??0;
   for(const symbol of policy.allowedSymbols){
-    if(occupiedSlots>=policy.maxPositions){decisions.push({symbol:"*",outcome:"WAIT",reason:"策略持仓席位已满"});break;}
     const row=market.find(r=>r.symbol===symbol),signal=row&&quickTrendSignal(row,now);
     if(!row||!signal){decisions.push({symbol,outcome:"WAIT",reason:row?"前三根15分钟K线趋势持平或入场结构已失效":"等待完整、连续且新鲜的15分钟K线缓存"});continue;}
     try{
@@ -40,12 +38,11 @@ export async function runQuickPaperPipeline(db:PaperDb,binding:StrategyBinding,m
       if(await db.prepare("SELECT event_id FROM paper_execution_events WHERE request_key=?").bind(`${binding.owner_email}:${binding.account_id}:${requestId}`).first()){
         decisions.push({symbol,outcome:"DUPLICATE",reason:"本根15分钟K线信号已经执行"});continue;
       }
-      const occupied=await db.prepare("SELECT id FROM paper_positions WHERE owner_email=? AND symbol=? AND paper_account_id=(SELECT id FROM paper_accounts WHERE owner_email=? AND account_id=?) AND status='OPEN' UNION ALL SELECT id FROM paper_orders WHERE owner_email=? AND symbol=? AND paper_account_id=(SELECT id FROM paper_accounts WHERE owner_email=? AND account_id=?) AND status='NEW' LIMIT 1").bind(binding.owner_email,symbol,binding.owner_email,binding.account_id,binding.owner_email,symbol,binding.owner_email,binding.account_id).first();
+      const occupied=await db.prepare("SELECT id FROM paper_positions WHERE owner_email=? AND symbol=? AND direction=? AND paper_account_id=(SELECT id FROM paper_accounts WHERE owner_email=? AND account_id=?) AND status='OPEN' UNION ALL SELECT id FROM paper_orders WHERE owner_email=? AND symbol=? AND direction=? AND paper_account_id=(SELECT id FROM paper_accounts WHERE owner_email=? AND account_id=?) AND status='NEW' LIMIT 1").bind(binding.owner_email,symbol,signal.direction,binding.owner_email,binding.account_id,binding.owner_email,symbol,signal.direction,binding.owner_email,binding.account_id).first();
       tradingAssert(!occupied,"该合约已有持仓或在途订单");
       const factor=signal.direction==="LONG"?1:-1;
       await executePaper(db,{owner:binding.owner_email,accountId:binding.account_id,symbol,direction:signal.direction,quantity:strategyEntryQuantity(policy.orderNotionalUsdt,row.price,row.rule,policy.sizingMode,policy.minimumOrderMultiplier),price:row.price,requestId,orderType:"MARKET",strategyId:binding.strategy_id,configVersion:binding.config_version,managerKey:`STRATEGY:${binding.strategy_id}`,bindingRevision:binding.revision,sourceBusiness:"STRATEGY",exitPolicy:{...quickExitPolicy(signal.structurePrice,policy.exitSettings??defaultTrendExitSettings()),quantityRule:row.rule},takeProfitPlan:[],stopLossPlan:policy.stopLossPercent?[row.price*(1-factor*policy.stopLossPercent/100)]:[]});
       decisions.push({symbol,outcome:"FILLED",reason:`15分钟趋势${signal.direction==="LONG"?"做多":"做空"}，移交统一仓位管理`});
-      occupiedSlots++;
     }catch(error){decisions.push({symbol,outcome:"BLOCKED",reason:error instanceof Error?error.message:"快单准入失败"});}
   }
   return {environment:"PAPER",strategyId:binding.strategy_id,decisions};

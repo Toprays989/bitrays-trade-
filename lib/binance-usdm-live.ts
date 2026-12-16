@@ -1365,6 +1365,19 @@ export async function getBinanceLiveFundingIncomeRange(
   });
 }
 
+export async function getBinanceFundingHistory(symbol:string,startTime:number,endTime:number){
+  if(!Number.isSafeInteger(startTime)||!Number.isSafeInteger(endTime)||startTime<=0||endTime<startTime||endTime-startTime>89*86400000)throw new BinanceLiveError('资金费历史查询范围无效',400);
+  const rows:import('./strategy-funding-attribution').FundingRateEvent[]=[];
+  for(let from=startTime;from<=endTime;from+=7*86400000+1){
+    const until=Math.min(endTime,from+7*86400000);
+    const response=await timedFetch(`${marketSnapshotBaseUrl()}/funding-history?${new URLSearchParams({symbol,startTime:String(from),endTime:String(until)})}`);
+    const payload=await responseJson<{rows?:import('./strategy-funding-attribution').FundingRateEvent[];error?:string}>(response,'系统资金费历史不可用');
+    if(!response.ok||!Array.isArray(payload.rows))throw new BinanceLiveError(payload.error??'系统资金费历史未就绪',503);
+    rows.push(...payload.rows);
+  }
+  return rows;
+}
+
 export async function verifyLiveAccount(credentials: {
   apiKey: string;
   secretKey: string;

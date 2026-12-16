@@ -5,6 +5,7 @@ import {getBinanceLiveOrderTrades,getBinanceLiveFundingIncomeRange} from "./bina
 import type {Plan,State} from "./desk-plan";
 import {quickPositionCosts} from "./quick-strategy-costs";
 import type {SettlementTrade} from "./strategy-live-settlement";
+import {directionalDeskFunding} from './strategy-directional-funding';
 
 // Refresh at most one active plan per cycle and once a minute per plan.
 // No order writes; the independent DESK worker remains the sole position manager.
@@ -16,10 +17,12 @@ export async function syncQuickStrategyCosts(){
  try{
   const p=JSON.parse(row.config) as Plan,s=JSON.parse(row.state) as State,c=await authorize(row.owner_email,p,row.credential_iv,false);
   const keys={apiKey:await decryptCredential(c.apiKeyCiphertext,c.apiKeyIv,credentialContext(row.owner_email,p.accountId,"api-key")),secretKey:await decryptCredential(c.secretKeyCiphertext,c.secretKeyIv,credentialContext(row.owner_email,p.accountId,"secret-key"))};
-  const orders=s.history.filter(h=>!h.close&&h.size>0),trades=new Map<string,SettlementTrade[]>();
+  const orders=[...new Map(s.history.filter(h=>h.size>0).map(h=>[h.id,h])).values()],trades=new Map<string,SettlementTrade[]>();
   for(const o of orders)if(o.exchangeId)trades.set(o.exchangeId,await getBinanceLiveOrderTrades(keys,p.symbol,o.exchangeId));
   let fundingObservedAt=Date.now();
-  const funding=await getBinanceLiveFundingIncomeRange(keys,p.symbol,s.strategyOpenedAt??s.lastAt!,Date.now(),at=>{fundingObservedAt=at;});
+  const start=s.strategyOpenedAt??s.lastAt!;
+  const rawFunding=await getBinanceLiveFundingIncomeRange(keys,p.symbol,start,Date.now(),at=>{fundingObservedAt=at;});
+  const funding=await directionalDeskFunding({symbol:p.symbol,side:s.leg!.side,start,end:fundingObservedAt,orders,trades,funding:rawFunding});
   const costs=quickPositionCosts(p.symbol,orders,trades,funding,s.leg!.left,fundingObservedAt);
   await env.DB.prepare("UPDATE strategy_live_jobs SET management_json=?,management_token=NULL WHERE signal_id=? AND management_token=?").bind(JSON.stringify(costs),row.signal_id,token).run();
  }catch{

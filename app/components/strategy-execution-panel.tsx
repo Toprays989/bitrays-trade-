@@ -61,8 +61,8 @@ export function StrategyExecutionPanel({setToast,onRule}:{setToast:(text:string)
    <p>{b?.environment??"待配置环境"} · {b?.account_id??"待选择账户"} · 规则 v{strategy.published_version}</p>
    <div className="quick-card-symbols">{p?.allowedSymbols?.join(" · ")||"尚未选择合约"}</div>
    {p&&<p>{p.sizingMode==="EXCHANGE_MINIMUM"?`${p.minimumOrderMultiplier??1}倍最小合规订单`:"固定金额"} · 总名义敞口 {p.maxGrossNotionalUsdt} USDT · 最多 {p.maxPositions} 个合约</p>}
-   <p>新仓退出：{p?.exitSettings?.mode==="FULL_NET"?"费用后净盈利全平":"趋势跟踪 · 分批退出"} · 当前策略持仓 {held.length}</p>
-   <small>最近评估 {b?.last_seen?new Date(b.last_seen).toLocaleTimeString():"等待配置并启动"}</small>
+   <p>新仓退出：{p?.exitSettings?.mode==="FULL_NET"?"费用后净盈利全平":"趋势跟踪 · 分批退出"} · 当前策略持仓 {new Set(held.map(j=>j.symbol)).size} 个合约 / {held.length} 个方向仓位</p>
+   <small>按趋势选择多空；双向模式可保留反向仓，各方向独立退出。最近评估 {b?.last_seen?new Date(b.last_seen).toLocaleTimeString():"等待配置并启动"}</small>
    <div className="panel-actions"><button disabled={busy||!strategy.published_version} onClick={()=>b?.enabled?void pause(strategy.id):select(strategy.id,"START")}>{b?.enabled?"暂停":"启动"}</button><button disabled={busy} onClick={()=>select(strategy.id,"SAVE")}>配置</button>{!strategy.published_version&&<button disabled={busy} onClick={()=>onRule(strategy.id)}>发布规则</button>}{b&&<button disabled={busy} onClick={()=>{select(strategy.id,"SAVE");setSymbolsOnly(true);}}>增减合约</button>}</div>
    <details><summary>执行日志与持仓</summary>
     {result?.paused&&<p>已暂停新增风险，现有持仓继续保护。</p>}
@@ -92,8 +92,8 @@ export function StrategyExecutionPanel({setToast,onRule}:{setToast:(text:string)
     {environment==="LIVE"&&<label className="field">杠杆倍数<input type="number" min="1" max="125" step="1" value={leverage} onChange={e=>setLeverage(e.target.value)} /><small>杠杆不改变下方策略总敞口上限。</small></label>}
    </div><div className="quick-config-formula">{environment==="LIVE"?`${amount} USDT 保证金 × ${leverage} 倍 = `:"单笔"}{sizingMode==="EXCHANGE_MINIMUM"?"名义金额上限 ":"名义金额 "}<strong>{Number.isFinite(orderNotional)?orderNotional:"—"} USDT</strong></div>
    <h3>整个策略最多持有多少</h3><div className="quick-config-fields quick-config-limit-fields">
-    <label className="field">总名义敞口上限（USDT）<input type="number" min="0" step="any" value={cap} onChange={e=>setCap(e.target.value)} /><small>所有合约的持仓与待开仓名义金额合计。</small></label>
-    <label className="field">同时持仓合约数<input type="number" min="1" max={MAX_QUICK_STRATEGY_POSITIONS} step="1" aria-invalid={!slotsValid} value={slots} onChange={e=>setSlots(e.target.value)} /><small>1–20个整数；持仓与待开仓委托都占用席位。</small></label>
+    <label className="field">总名义敞口上限（USDT）<input type="number" min="0" step="any" value={cap} onChange={e=>setCap(e.target.value)} /><small>多仓、空仓及待开仓金额合计，双向仓位不抵消敞口。</small></label>
+    <label className="field">同时持仓合约数<input type="number" min="1" max={MAX_QUICK_STRATEGY_POSITIONS} step="1" aria-invalid={!slotsValid} value={slots} onChange={e=>setSlots(e.target.value)} /><small>1–20个整数；同一合约多空合计占一个品种名额。</small></label>
    </div><p className="quick-config-note">席位按当前策略独立计算，可设1–20个；人工及其他策略持仓不占用本策略席位。</p>{environment==="LIVE"&&liveAccount&&<p className="quick-config-note">密钥单笔名义限额 {liveAccount.maxOrderNotionalUsdt} USDT；策略金额上限不会覆盖该限额。</p>}<p className="quick-config-note">按单笔金额、总名义敞口、席位和实际资金控制风险，不再跨币种累加总手数；历史已完成成交不占当前预算。</p></>}
    {configTab==="EXIT"&&<><h3>何时保护、何时兑现利润</h3><div className="quick-config-fields">
     <label className="field">硬止损价格幅度（%）<input type="number" min="0" max="99" step="any" value={stop} onChange={e=>setStop(e.target.value)} /><small>价格逆向变化幅度，不是杠杆收益率。</small></label>
