@@ -353,7 +353,9 @@ def download_current_backup(client: paramiko.SSHClient, target: Path) -> str:
 root=/opt/nexus-quant-contract-trader
 snapshot="$(mktemp -d "$root/backups/.preflight-snapshot.XXXXXX")"
 stopped=0
+paused=()
 cleanup_snapshot() {
+  for name in "${paused[@]}"; do docker unpause "$name" >/dev/null || true; done
   resolved="$(readlink -f "$snapshot")"
   case "$resolved" in
     "$root"/backups/.preflight-snapshot.*) rm -rf -- "$resolved" ;;
@@ -365,6 +367,18 @@ cleanup_snapshot() {
 }
 trap cleanup_snapshot EXIT INT TERM
 mkdir -p "$snapshot/data"
+# Independent project readers can also write SQLite WAL files. Freeze every
+# running container sharing this exact data tree before copying the snapshot.
+while read -r name; do
+  [ "$name" = nexus-quant-contract-trader ] && continue
+  mounts="$(docker inspect -f '{{range .Mounts}}{{.Source}}{{println}}{{end}}' "$name")"
+  if printf '%s\n' "$mounts" | grep -qE '^/opt/nexus-quant-contract-trader/data(/|$)'; then
+    if [ "$(docker inspect -f '{{.State.Paused}}' "$name")" = false ]; then
+      docker pause "$name" >/dev/null
+      paused+=("$name")
+    fi
+  fi
+done < <(docker ps --format '{{.Names}}')
 # The production D1 file can grow to hundreds of MB.  A live node:sqlite
 # backup can wait indefinitely behind the worker's write transaction.  Stop
 # the single app container briefly and copy the bind-mounted database files;
@@ -375,10 +389,8 @@ if [ "$(docker inspect -f '{{.State.Running}}' nexus-quant-contract-trader)" = t
 fi
 (
   cd "$root/data"
-  find . -type f \
-    ! -name '*.sqlite-wal' \
-    ! -name '*.sqlite-shm' \
-    -print0 | tar --null -T - -cf -
+  # WAL may still contain committed data from the other frozen connections.
+  find . -type f -print0 | tar --null -T - -cf -
 ) | tar -xf - -C "$snapshot/data"
 
 [ "$(find "$snapshot/data" -type f -name '*.sqlite' | wc -l)" -ge 1 ]
