@@ -1,10 +1,10 @@
-import {unreflectedLiveOrderSql,strategyHeldQuantitySql} from "./strategy-live-order-reservation.ts";
+import {unreflectedLiveOrderSql} from "./strategy-live-order-reservation.ts";
 import type {PaperDb} from "./paper-ledger.ts";
 import type {Plan,State} from "./desk-plan.ts";
 import {tradingAssert} from "./unified-trading-policy.ts";
 import type {LiveStrategyRiskPolicy} from "./strategy-live-policy.ts";
 
-export async function reserveStrategyLivePlan(db:PaperDb,input:{owner:string;accountId:string;credentialIv:string;signalId:string;strategyId:number;configVersion:number;bindingRevision:number;policy:LiveStrategyRiskPolicy;plan:Plan;state:State;maxAccountPositions:number;reservePercent:number;equityLimit:number;maxSymbolMarginPercent:number;dailyLossLimitPercent:number;now?:number}){
+export async function reserveStrategyLivePlan(db:PaperDb,input:{owner:string;accountId:string;credentialIv:string;signalId:string;strategyId:number;configVersion:number;bindingRevision:number;policy:LiveStrategyRiskPolicy;plan:Plan;state:State;reservePercent:number;equityLimit:number;maxSymbolMarginPercent:number;dailyLossLimitPercent:number;now?:number}){
   const now=input.now??Date.now(),p=input.plan;
   tradingAssert(p.strategy&&p.strategy.id===input.strategyId&&p.strategy.signalId===input.signalId&&p.accountId===input.accountId&&p.venue==="BINANCE_USDM","实盘计划绑定不一致");
   const prior=await db.prepare("SELECT desk_plan_id,account_id,config_version FROM strategy_live_jobs WHERE signal_id=? AND owner_email=?").bind(input.signalId,input.owner).first<{desk_plan_id:string;account_id:string;config_version:number}>();
@@ -22,13 +22,9 @@ export async function reserveStrategyLivePlan(db:PaperDb,input:{owner:string;acc
     {reason:"可用保证金不足（含在途预留和安全余额）",sql:`?/?+COALESCE((SELECT SUM(json_extract(d.config,'$.cap')/json_extract(d.config,'$.leverage')) FROM desk_plans d WHERE d.owner=b.owner_email AND d.account=b.account_id AND d.active=1 AND (json_extract(d.state,'$.leg') IS NULL OR NOT EXISTS(SELECT 1 FROM json_each(a.position_keys_json) k WHERE k.value=d.symbol||':'||json_extract(d.state,'$.leg.side')))),0)
    +COALESCE((SELECT SUM(ABS(lp.quantity)*lp.entry_price/MAX(COALESCE(lp.leverage,1),1)) FROM live_positions lp WHERE lp.owner_email=b.owner_email AND lp.account_id=b.account_id AND lp.status IN ('OPEN','EXECUTION_UNKNOWN') AND NOT EXISTS(SELECT 1 FROM json_each(a.position_keys_json) k WHERE k.value=lp.symbol||':'||lp.position_side)),0)
    +COALESCE((SELECT SUM(estimated_notional) FROM live_order_events o WHERE o.owner_email=b.owner_email AND o.account_id=b.account_id AND ${unreflectedLiveOrderSql("a.seen")}),0)<=a.available*(1-?/100)`,values:[p.cap*1.01,p.leverage,input.reservePercent]},
-    {reason:"账户持仓及在途订单已达数量上限",sql:`a.position_count+(SELECT COUNT(*) FROM desk_plans d WHERE d.owner=b.owner_email AND d.account=b.account_id AND d.active=1 AND (json_extract(d.state,'$.leg') IS NULL OR NOT EXISTS(SELECT 1 FROM json_each(a.position_keys_json) k WHERE k.value=d.symbol||':'||json_extract(d.state,'$.leg.side'))))
-   +(SELECT COUNT(*) FROM live_positions lp WHERE lp.owner_email=b.owner_email AND lp.account_id=b.account_id AND lp.status IN ('OPEN','EXECUTION_UNKNOWN') AND NOT EXISTS(SELECT 1 FROM json_each(a.position_keys_json) k WHERE k.value=lp.symbol||':'||lp.position_side))
-   +(SELECT COUNT(*) FROM live_order_events o WHERE o.owner_email=b.owner_email AND o.account_id=b.account_id AND ${unreflectedLiveOrderSql("a.seen")})<?`,values:[input.maxAccountPositions]},
     {reason:"策略持仓及在途订单已达数量上限",sql:`(SELECT COUNT(*) FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.strategy_id=b.strategy_id AND ${held})<?`,values:[input.policy.maxPositions]},
     {reason:"策略总名义敞口预算不足",sql:`COALESCE((SELECT SUM(json_extract(d.config,'$.cap')) FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.strategy_id=b.strategy_id AND ${held}),0)+?<=?`,values:[p.cap,input.policy.maxGrossNotionalUsdt]},
   ];
-  if(input.policy.maxTotalQuantity!==undefined)gates.push({reason:`策略持仓总手数将超过上限 ${input.policy.maxTotalQuantity}，未下单`,sql:`COALESCE((SELECT SUM(${strategyHeldQuantitySql}) FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.strategy_id=b.strategy_id AND ${held}),0)+?<=?+1e-12`,values:[p.quantity,input.policy.maxTotalQuantity]});
   const from="FROM strategy_execution_bindings b JOIN strategy_live_account_snapshots a ON a.owner_email=b.owner_email AND a.account_id=b.account_id";
   const gateValues=gates.flatMap(g=>g.values);
   const claim=q(`INSERT OR IGNORE INTO strategy_live_jobs(signal_id,strategy_id,owner_email,account_id,symbol,config_version,desk_plan_id,policy_json,created_at)

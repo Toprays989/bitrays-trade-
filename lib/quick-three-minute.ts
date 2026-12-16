@@ -1,5 +1,6 @@
 import type {TrendExitSettings} from "./trend-scale-exit.ts";
 export const QUICK_TREND_MODEL = "QUICK_TREND_15M" as const;
+export const MAX_QUICK_STRATEGY_POSITIONS = 20;
 export const FIFTEEN_MINUTES = 900_000;
 export type TrendCandle = {openTime:number;closeTime:number;open:number;high:number;low:number;close:number;closed?:boolean};
 export type QuickSignal = {symbol:string;direction:"LONG"|"SHORT";referencePrice:number;signalAt:number;candleAt:number;structurePrice:number};

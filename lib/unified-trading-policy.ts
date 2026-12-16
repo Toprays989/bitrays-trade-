@@ -26,12 +26,13 @@ export function decidePositionExit(direction: "LONG" | "SHORT", price: number, p
   return null;
 }
 
+// Omit maxPositions only when a separate strategy-scoped seat check is mandatory.
 export function checkEntryBudget(input: {
   notional: number; grossNotional: number; positionCount: number; newSymbol: boolean;
-  maxPositions: number; maxEntryNotional: number; maxGrossNotional: number;
+  maxPositions?: number; maxEntryNotional: number; maxGrossNotional: number;
 }) {
   tradingAssert(Number.isFinite(input.notional) && input.notional > 0, "下单名义金额无效");
-  tradingAssert(!input.newSymbol || input.positionCount < input.maxPositions, "账户持仓及挂单席位已满");
+  tradingAssert(input.maxPositions===undefined || !input.newSymbol || input.positionCount < input.maxPositions, "账户持仓及挂单席位已满");
   tradingAssert(input.maxEntryNotional <= 0 || input.notional <= input.maxEntryNotional + 1e-8, "超过账户单笔金额上限");
   tradingAssert(input.maxGrossNotional <= 0 || input.grossNotional <= input.maxGrossNotional + 1e-8, "超过账户总敞口上限");
 }

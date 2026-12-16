@@ -83,7 +83,7 @@
 .modal.quick-execution-config .quick-config-header > div { flex: 1; min-width: 0; }
 .modal.quick-execution-config .quick-config-header > button { flex: 0 0 34px; min-width: 34px; max-width: 34px; width: 34px; margin: 0; }
 .modal.quick-execution-config .quick-config-actions > button { flex: 0 0 auto; width: auto; margin: 0; }
-.quick-config-limit-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.quick-config-limit-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .quick-config-preview-notes { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .quick-config-preview-notes summary { color: var(--muted); font-size: 12px; cursor: pointer; }
 @media (max-width: 600px) { .quick-config-limit-fields { grid-template-columns: minmax(0, 1fr); } }

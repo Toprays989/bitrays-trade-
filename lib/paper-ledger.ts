@@ -68,20 +68,16 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
     const available = balance - reserved;
     if(queued||(!input.reason&&delta.newQuantity>0)){
       const occupied=(await db.prepare("SELECT symbol FROM paper_positions WHERE paper_account_id=? AND status='OPEN' UNION SELECT symbol FROM paper_orders WHERE paper_account_id=? AND status='NEW'").bind(a.id,a.id).all<{symbol:string}>()).results;
-      checkEntryBudget({notional:input.quantity*(queued?input.limitPrice!:input.price),grossNotional:reserved,positionCount:occupied.length,newSymbol:!occupied.some(x=>x.symbol===input.symbol),maxPositions:a.max_open_positions,maxEntryNotional:a.max_entry_notional_usdt,maxGrossNotional:a.max_gross_notional_usdt});
+      checkEntryBudget({notional:input.quantity*(queued?input.limitPrice!:input.price),grossNotional:reserved,positionCount:occupied.length,newSymbol:!occupied.some(x=>x.symbol===input.symbol),maxPositions:managerKey==="MANUAL"?a.max_open_positions:undefined,maxEntryNotional:a.max_entry_notional_usdt,maxGrossNotional:a.max_gross_notional_usdt});
       if(managerKey!=="MANUAL"){
         const binding=await db.prepare("SELECT policy_json FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND environment='PAPER' AND account_id=? AND enabled=1 AND revision=? AND config_version=? AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')").bind(input.strategyId??null,input.owner,input.accountId,input.bindingRevision??null,input.configVersion??null).first<{policy_json:string}>();
         paperCheck(binding,"策略已暂停或执行绑定发生变化");
-        const policy=JSON.parse(binding.policy_json) as {maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;maxTotalQuantity?:number;allowedSymbols:string[]};
+        const policy=JSON.parse(binding.policy_json) as {maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;allowedSymbols:string[]};
         paperCheck(policy.allowedSymbols.includes(input.symbol),'品种不在策略允许范围');
         paperCheck([policy.maxPositions,policy.orderNotionalUsdt,policy.maxGrossNotionalUsdt].every(v=>Number.isFinite(v)&&v>0),"策略风险预算无效");
         const ownedWaiting=(await db.prepare("SELECT symbol,quantity,limit_price FROM paper_orders WHERE paper_account_id=? AND manager_key=? AND status='NEW' AND id<>?").bind(a.id,managerKey,pending?.id??-1).all<{symbol:string;quantity:number;limit_price:number}>()).results;
         const owned=positions.filter(p=>p.manager_key===managerKey);
-        if(policy.maxTotalQuantity!==undefined){
-          paperCheck(Number.isFinite(policy.maxTotalQuantity)&&policy.maxTotalQuantity>0,"策略持仓总手数上限无效");
-          const total=owned.reduce((n,p)=>n+Math.abs(p.quantity),0)+ownedWaiting.reduce((n,o)=>n+Math.abs(o.quantity),0)+input.quantity;
-          paperCheck(total<=policy.maxTotalQuantity+1e-12,`策略持仓总手数将超过上限 ${policy.maxTotalQuantity}，未下单`);
-        }
+
         const symbols=new Set([...owned.map(p=>p.symbol),...ownedWaiting.map(o=>o.symbol)]);
         const gross=owned.reduce((n,p)=>n+p.quantity*p.entry_price,0)+ownedWaiting.reduce((n,o)=>n+o.quantity*o.limit_price,0)+input.quantity*(queued?input.limitPrice!:input.price);
         checkEntryBudget({notional:input.quantity*(queued?input.limitPrice!:input.price),grossNotional:gross,positionCount:symbols.size,newSymbol:!symbols.has(input.symbol),maxPositions:policy.maxPositions,maxEntryNotional:policy.orderNotionalUsdt,maxGrossNotional:policy.maxGrossNotionalUsdt});

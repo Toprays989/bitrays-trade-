@@ -85,8 +85,8 @@ test('LIVE simulated held and sent DESK plans remain byte-identical during hot e
  }finally{f.sql.close();}
 });
 
-test('multiplied PAPER entry still respects gross exposure, total quantity, available cash and per-order margin ceilings',async()=>{
- for(const patch of [{maxGrossNotionalUsdt:15},{maxTotalQuantity:1.5},{orderNotionalUsdt:15}]){
+test('multiplied PAPER entry still respects gross exposure, available cash and per-order margin ceilings',async()=>{
+ for(const patch of [{maxGrossNotionalUsdt:15},{orderNotionalUsdt:15}]){
   const f=fixture();try{const policy=parseStrategyRiskPolicy({...f.policy,minimumOrderMultiplier:2,...patch});f.binding.policy_json=JSON.stringify(policy);f.sql.prepare('UPDATE strategy_execution_bindings SET policy_json=?').run(f.binding.policy_json);
    const out=await runQuickPaperPipeline(f.db,f.binding,[market()]);assert.equal(out.decisions[0].outcome,'BLOCKED');assert.equal(f.sql.prepare('SELECT count(*) n FROM paper_orders').get().n,0);
   }finally{f.sql.close();}

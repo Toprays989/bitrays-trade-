@@ -64,17 +64,17 @@ test('fresh flat snapshot releases historical symbol on reactivation but never u
  f.sql.exec("UPDATE live_order_events SET status='FILLED'; UPDATE strategy_live_account_snapshots SET seen=0");
  assert.throws(()=>f.sql.exec("UPDATE desk_plans SET active=1 WHERE id='draft'"),/OWNER_CONFLICT/);f.sql.close();
 });
-test('strategy quantity cap accepts decimals, persists independently from integer slots and rejects invalid limits',()=>{
+test('retired quantity field remains audit-compatible without changing frozen policy serialization',()=>{
  const f=fixture({maxTotalQuantity:.5});assert.equal(f.policy.maxTotalQuantity,.5);assert.equal(f.policy.maxPositions,2);
- for(const v of [0,-1,NaN,Infinity,'0.5'])assert.throws(()=>parseLiveStrategyPolicy({...f.policy,maxTotalQuantity:v}),/总手数/);
+ for(const v of [0,-1,'old-setting',null])assert.doesNotThrow(()=>parseLiveStrategyPolicy({...f.policy,maxTotalQuantity:v}));
  for(const n of [0,.5,1.5])assert.throws(()=>parseStrategyRiskPolicy({...f.policy,maxPositions:n}),/合约数/);f.sql.close();
 });
-test('two LIVE contracts share a 0.5 cap, including pending and partial entries; oversize orders are never shrunk',async()=>{
+test('LIVE admission and dispatch ignore old quantity cap while pending and partial cash reservations remain',async()=>{
  const f=fixture({maxTotalQuantity:.5,maxPositions:5,maxGrossNotionalUsdt:100,allowedSymbols:['AAAUSDT','BBBUSDT','CCCUSDT']});const first=await reserveStrategyLivePlan(f.db,f.intent());
  const second=f.intent('BBBUSDT');second.plan.quantity=.3;
  await reserveStrategyLivePlan(f.db,second);
  const third=f.intent('CCCUSDT');third.maxAccountPositions=5;third.plan.quantity=.1;
- await assert.rejects(reserveStrategyLivePlan(f.db,third),/总手数.*0.5/);
+ await reserveStrategyLivePlan(f.db,third);assert.equal(f.sql.prepare('SELECT count(*) n FROM desk_plans').get().n,3);
  // Partial entry = 0.1 filled + 0.1 unbooked; total still 0.5.
  f.sql.prepare('UPDATE desk_plans SET state=? WHERE id=?').run(JSON.stringify({leg:{side:'LONG',left:.1},ticket:{size:.2,booked:.1,close:false}}),first.id);
  const p=JSON.parse(f.sql.prepare('SELECT config FROM desk_plans WHERE id=?').get(first.id).config);
@@ -83,28 +83,27 @@ test('two LIVE contracts share a 0.5 cap, including pending and partial entries;
  f.sql.prepare('UPDATE desk_plans SET state=? WHERE id=?').run(JSON.stringify({leg:{side:'LONG',left:.1},ticket:{size:.1,close:true}}),first.id);
  await reserveStrategyLivePlan(f.db,third);assert.equal(third.plan.quantity,.1);f.sql.close();
 });
-test('concurrent LIVE signals cannot oversubscribe decimal total quantity',async()=>{
+test('concurrent LIVE signals are governed by strategy money and seats rather than retired quantity',async()=>{
  const f=fixture({maxTotalQuantity:.3});const out=await Promise.allSettled([reserveStrategyLivePlan(f.db,f.intent()),reserveStrategyLivePlan(f.db,f.intent('BBBUSDT'))]);
- assert.equal(out.filter(x=>x.status==='fulfilled').length,1);assert.match(out.find(x=>x.status==='rejected').reason.message,/总手数/);f.sql.close();
+ assert.equal(out.filter(x=>x.status==='fulfilled').length,2);f.sql.close();
 });
-test('dispatch rechecks frozen total quantity before any exchange write',async()=>{
+test('dispatch ignores old frozen quantity ceiling but still rejects unavailable wallet funds',async()=>{
  const f=fixture({maxTotalQuantity:.5});await reserveStrategyLivePlan(f.db,f.intent());const p=plan(f);
  f.sql.exec("UPDATE desk_plans SET state='{\"leg\":{\"left\":0.6,\"side\":\"LONG\"}}'");
- await assert.rejects(assertStrategyWalletBudget(f.db,'owner',p,20,['AAAUSDT:LONG'],30),/总手数/);f.sql.close();
+ await assertStrategyWalletBudget(f.db,'owner',p,20,['AAAUSDT:LONG'],30);await assert.rejects(assertStrategyWalletBudget(f.db,'owner',p,0,['AAAUSDT:LONG'],30),/资金|保证金/);f.sql.close();
 });
-test('PAPER shares the 0.5 total across contracts, reserves pending orders and allows quantity after a partial close',async()=>{
+test('PAPER preserves queued cash reservations and partial closes without enforcing legacy quantity ceiling',async()=>{
  const f=tradingFixture(),policy=parseStrategyRiskPolicy({...f.policy,maxTotalQuantity:.5,maxPositions:3,allowedSymbols:['AAAUSDT','BBBUSDT','CCCUSDT'],orderNotionalUsdt:100,maxGrossNotionalUsdt:200});f.bind(1,{policy_json:JSON.stringify(policy)});
  const enter=(symbol,quantity,requestId,extra={})=>executePaper(f.db,{owner:'owner',accountId:'PAPER-TEST',symbol,direction:'LONG',quantity,price:100,requestId:'test-request-'+requestId,managerKey:'STRATEGY:1',strategyId:1,configVersion:1,bindingRevision:1,...extra});
  await enter('AAAUSDT',.2,'first');await enter('BBBUSDT',.3,'second',{direction:'SHORT',orderType:'LIMIT',limitPrice:100});
- await assert.rejects(enter('CCCUSDT',.1,'too-much'),/总手数/);
+ await enter('CCCUSDT',.1,'above-retired-cap');
  const pos=f.sql.prepare("SELECT * FROM paper_positions WHERE symbol='AAAUSDT'").get();
  await executePaper(f.db,{owner:'owner',accountId:'PAPER-TEST',symbol:'AAAUSDT',direction:'SHORT',quantity:.1,price:100,reason:'MANUAL_CLOSE',positionId:pos.id,positionRevision:pos.revision,requestId:'test-partial-close',managerKey:'STRATEGY:1',strategyId:1,configVersion:1});
- // Increase slots so only the quantity limit controls this third symbol.
- await enter('CCCUSDT',.1,'after-close');
+ // Financial ledger still reconciles after an actual partial close.
  const totals=f.sql.prepare("SELECT (SELECT sum(quantity) FROM paper_positions WHERE status='OPEN')+(SELECT sum(quantity) FROM paper_orders WHERE status='NEW') total").get();assert.ok(Math.abs(totals.total-.5)<1e-12);f.sql.close();
 });
 
-test('minimum sizing simultaneously obeys margin ceiling, total notional and total quantity',async()=>{
+test('minimum sizing obeys margin and total notional independently of retired quantity',async()=>{
  const f=fixture({sizingMode:'EXCHANGE_MINIMUM',orderNotionalUsdt:25,maxGrossNotionalUsdt:15,maxTotalQuantity:.5});
  const a=f.intent();assert.equal(a.plan.quantity,.1);assert.ok(a.plan.cap/5<=5);await reserveStrategyLivePlan(f.db,a);
  await assert.rejects(reserveStrategyLivePlan(f.db,f.intent('BBBUSDT')),/总名义敞口/);
@@ -117,8 +116,8 @@ test('fixed margin sizing uses margin times leverage and refuses a second order 
  await assert.rejects(reserveStrategyLivePlan(f.db,f.intent('BBBUSDT')),/总名义敞口/);
  assert.equal(f.sql.prepare('SELECT count(*) n FROM strategy_live_jobs').get().n,1);f.sql.close();
 });
-test('PAPER concurrent entries cannot exceed a fractional strategy total',async()=>{
+test('PAPER concurrent entries may exceed retired fractional quantity while respecting cash and gross caps',async()=>{
  const f=tradingFixture(),policy=parseStrategyRiskPolicy({...f.policy,maxTotalQuantity:.3});f.bind(1,{policy_json:JSON.stringify(policy)});
  const input=symbol=>({owner:'owner',accountId:'PAPER-TEST',symbol,direction:'LONG',quantity:.2,price:100,requestId:'concurrent-'+symbol,managerKey:'STRATEGY:1',strategyId:1,configVersion:1,bindingRevision:1});
- const out=await Promise.allSettled([executePaper(f.db,input('AAAUSDT')),executePaper(f.db,input('BBBUSDT'))]);assert.equal(out.filter(x=>x.status==='fulfilled').length,1);assert.match(out.find(x=>x.status==='rejected').reason.message,/总手数/);f.sql.close();
+ const out=await Promise.allSettled([executePaper(f.db,input('AAAUSDT')),executePaper(f.db,input('BBBUSDT'))]);assert.equal(out.filter(x=>x.status==='fulfilled').length,2);f.sql.close();
 });

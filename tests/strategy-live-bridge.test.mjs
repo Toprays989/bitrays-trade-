@@ -87,10 +87,10 @@ test('wallet confirmation preserves other pending margins and accounts for posit
  await assert.rejects(assertStrategyWalletBudget(f.db,'owner',p,30,[],100),/预留资金/);
  await assertStrategyWalletBudget(f.db,'owner',p,30,['BBBUSDT:LONG'],100);
  const second=f.intent('BBBUSDT','second-signal');
- await assert.rejects(reserveStrategyLivePlan(f.db,{...second,maxAccountPositions:1}),/预留未通过/);f.sql.close();
+ await assert.rejects(reserveStrategyLivePlan(f.db,{...second,maxAccountPositions:1}),/OWNER_CONFLICT/);f.sql.close();
 });
-test('newly filled DESK legs still consume slots while the private snapshot is catching up',async()=>{
- const f=setup();await reserveStrategyLivePlan(f.db,f.intent());
+test('newly filled DESK legs consume strategy seats while the private snapshot is catching up',async()=>{
+ const f=setup();f.policy.maxPositions=1;f.sql.prepare('UPDATE strategy_execution_bindings SET policy_json=?').run(JSON.stringify(f.policy));await reserveStrategyLivePlan(f.db,f.intent());
  f.sql.exec(`UPDATE desk_plans SET state='{"leg":{"side":"LONG","price":10,"left":2}}'`);
  await assert.rejects(reserveStrategyLivePlan(f.db,{...f.intent('BBBUSDT','filled-before-book'),maxAccountPositions:1}),/预留未通过/);f.sql.close();
 });

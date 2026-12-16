@@ -10,6 +10,7 @@ export function unreflectedLiveOrderSql(snapshotSeenSql:string){
         OR MAX(o.created_at,o.updated_at)>(${snapshotSeenSql})-${LIVE_FILL_SNAPSHOT_GUARD_MS})))`;
 }
 
+// Reporting only: cross-symbol quantity is not a risk limit.
 // d is a strategy-owned DESK plan. Filled entry quantity moves into leg.left;
 // only its unbooked remainder stays reserved. Exit orders do not add exposure.
 export const strategyHeldQuantitySql = `CASE
