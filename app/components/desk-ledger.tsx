@@ -2,7 +2,7 @@
 import { TradeRefresh } from "./trade-controls";
 import { useState, useEffect, type ReactNode } from "react";
 import { deskLedger } from "../../lib/desk-ledger";
-import type { Job } from "../../lib/desk-plan";
+import {deskProtectionView,deskPhase,deskDisplayError,type DeskReadJob} from "../../lib/desk-management-read-model";
 const unit = (v: string) => (v === "KRAKEN_FUTURES" ? "USD" : "USDT");
 const venues = {
   KRAKEN_FUTURES: "Kraken",
@@ -34,10 +34,11 @@ export function DeskLedger({
   account: string;
   filter: ReactNode;
 }) {
-  const [jobs, setJobs] = useState<Job[]>([]),
+  const [jobs, setJobs] = useState<DeskReadJob[]>([]),
     [error, setError] = useState(""),
     [serverNow, setServerNow] = useState(0),
     [updated, setUpdated] = useState(0),
+    [heartbeatAt,setHeartbeatAt]=useState<number|null>(null),
     [refreshing, setRefreshing] = useState(true),
     [status, setStatus] = useState("ALL"),
     [refresh, setRefresh] = useState(0),
@@ -58,7 +59,9 @@ export function DeskLedger({
         if (!r.ok) throw Error();
         const data = await r.json();
         if (alive) {
+          if(!Array.isArray(data.jobs))throw Error("持仓数据格式异常");
           setJobs(data.jobs);
+          setHeartbeatAt(data.heartbeatAt??null);
           setUpdated(Date.now());
           setServerNow(data.serverTime ?? Date.now());
           setError("");
@@ -72,19 +75,21 @@ export function DeskLedger({
     }
     void load();
     document.addEventListener("visibilitychange", load);
-    const timer = setInterval(load, 15000);
+    const timer = setInterval(load, kind === "positions" ? 5000 : 15000);
     return () => {
       alive = false;
       document.removeEventListener("visibilitychange", load);
       clearInterval(timer);
     };
-  }, [refresh]);
+  }, [refresh,kind]);
   useEffect(() => {
     if (kind !== "positions" || !updated) return;
     const timer = setInterval(() => setServerNow((now) => now + 1000), 1000);
     return () => clearInterval(timer);
   }, [kind, updated]);
   const ledgers = jobs.map((j) => deskLedger(j, serverNow));
+  const jobsById=new Map(jobs.map(j=>[j.id,j]));
+  const runnerOnline=heartbeatAt!==null&&heartbeatAt<=serverNow+2000&&serverNow-heartbeatAt<20000;
   const matches = (x: {
     accountId: string;
     symbol: string;
@@ -133,7 +138,7 @@ export function DeskLedger({
     book = kind === "positions",
     rows = book ? positions : orders;
   const columns = book
-    ? ["仓位 / 来源", "数量", "计划均价", "标记价", "浮动盈亏", "异常"]
+    ? ["仓位 / 来源", "数量 / 杠杆", "开仓均价", "标记价", "浮动毛盈亏", "后台管理 / 止盈止损"]
     : [
         "合约 / 来源",
         "记录时间",
@@ -162,21 +167,20 @@ export function DeskLedger({
       <div className="panel-head">
         <div>
           <h2>
-            人工 / 网格 / 策略 ·{" "}
-            {book ? "持仓分配" : profit ? "已实现毛盈亏" : "订单记录"}
+            {book ? "统一仓位管理 · 策略 / 人工 / 网格" : profit ? "策略 / 人工 / 网格 · 已实现毛盈亏" : "策略 / 人工 / 网格 · 订单记录"}
           </h2>
           <p>
             {book
-              ? "按计划计算浮盈亏，交易所实际仓位见下方。"
+              ? "展示后台 DESK 管理的真实成交仓位；策略持仓沿用开仓时冻结的保护规则。"
               : "最近 200 个计划，每个计划最多 100 条历史记录。"}{" "}
-            未扣手续费及资金费，不与下方报表重复相加。
+            浮动与订单表显示毛盈亏；策略最终净盈亏见结算详情，不与下方报表重复相加。
             {kind === "orders" &&
               "偏差按成交均价对比下单信号价计算，正值表示成交更贵或卖价更低。"}
           </p>
         </div>
         <TradeRefresh
           busy={refreshing}
-          scope="手动与网格记录"
+          scope="后台持仓与执行记录"
           onClick={() => {
             setRefreshing(true);
             setRefresh((v) => v + 1);
@@ -242,7 +246,8 @@ export function DeskLedger({
               !Array.isArray(job.state.history),
           ) && <p role="alert">部分计划缺少历史回报，仅显示可用数据。</p>}
           <div className="trade-summary">
-            <strong>{rows.length} 条记录</strong>
+            <strong>{rows.length} {book?"个 DESK 持仓":"条记录"}</strong>
+            {book&&<span role="status">后台管理器：{runnerOnline?"在线":"心跳待确认"} · 当前账户 {account==="ALL"?"全部":account}</span>}
             <span>
               更新于{" "}
               {new Date(updated).toLocaleTimeString("zh-CN", { hour12: false })}
@@ -283,13 +288,13 @@ export function DeskLedger({
                   ? positions.slice(0, limit).map((x) => (
                       <tr key={x.plan}>
                         <td data-label={columns[0]}>{label(x)}</td>
-                        <td data-label={columns[1]}>{x.left}</td>
+                        <td data-label={columns[1]}>{x.left}<small>{jobsById.get(x.plan)?.config.leverage}× 杠杆</small></td>
                         <td data-label={columns[2]}>{fmt(x.price)}</td>
                         <td data-label={columns[3]}>{fmt(x.mark)}</td>
                         <td data-label={columns[4]}>
                           {pnl(x.gross)} {unit(x.venue)}
                         </td>
-                        <td data-label={columns[5]}>{x.error || "—"}</td>
+                        <td data-label={columns[5]}><DeskProtectionDetails job={jobsById.get(x.plan)!} now={serverNow} /></td>
                       </tr>
                     ))
                   : orders.slice(0, limit).map((x) => (
@@ -351,13 +356,14 @@ export function DeskLedger({
                 {!rows.length && (
                   <tr>
                     <td className="empty-table-cell" colSpan={book ? 6 : 7}>
-                      暂无匹配记录
+                      暂无匹配记录{book?"；请核对账户和来源筛选。已退出的策略可在下方查看结算。":""}
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+          {(book||profit)&&<DeskSettlements jobs={jobs.filter(j=>j.config.strategy&&matches({accountId:j.config.accountId,symbol:j.config.symbol,mode:"STRATEGY",planName:j.config.name,plan:j.id}))} />}
           {rows.length > limit && (
             <button
               type="button"
@@ -371,4 +377,35 @@ export function DeskLedger({
       )}
     </section>
   );
+}
+
+
+function DeskProtectionDetails({job,now}:{job:DeskReadJob;now:number}){
+ const v=deskProtectionView(job,now),p=job.config;
+ return <div>
+  <strong>{v.phase} · DESK</strong>
+  <small>{p.strategy?`${job.strategyName||`策略 #${p.strategy.id}`} · 冻结 v${p.strategy.configVersion}`:"沿用人工 / 网格保护规则"}</small>
+  <small>最近评估 {v.lastEvaluatedAt?new Date(v.lastEvaluatedAt).toLocaleTimeString():"待同步"}{v.lastEvaluatedAt&&now-v.lastEvaluatedAt>=20000?" · 数据已过期":""}</small>
+  {v.structurePrice!==undefined&&<small>结构退出价 {fmt(v.structurePrice)} · 硬止损价 {fmt(v.hardStopPrice)}</small>}
+  <details><summary>查看保护、费用与退出详情</summary>
+   <p>管理编号 {job.id}</p>
+   {p.strategy?.exitPolicy?<p>满 {v.profitAfterSeconds} 秒后判断净盈利退出；满15分钟不强平。结构失效或硬止损触发后自动退出。</p>:<p>止盈 {p.take}% ROE · 止损 {p.stop}% ROE · 杠杆 {p.leverage}×</p>}
+   <p>已持仓 {v.holdingSeconds===undefined?"—":Math.floor(v.holdingSeconds)} 秒 · 开仓手续费 {fmt(v.entryFees)} {unit(p.venue)} · 资金费 {fmt(v.funding)} {unit(p.venue)}</p>
+   {p.strategy?.exitPolicy&&<p>{v.costsKnown?<>扣除费用与退出成本缓冲后的估算净收益 {fmt(v.net??undefined)} {unit(p.venue)}</>:"费用待同步，暂不判断净盈利退出；结构与硬止损继续有效。"}</p>}
+   <p>当前退出原因 {v.reason==="STRUCTURE_INVALID"?"结构失效":v.reason==="STRATEGY_EXIT"?"净盈利退出":job.state.forceCloseReason==="ACCOUNT_DRAWDOWN"?"账户回撤保护":"尚未触发"} · 结算 {job.settlementState??"退出后核对"}</p>
+   {(job.state.error||job.settlementError)&&<p role="alert">{deskDisplayError(job.state.error||job.settlementError)}</p>}
+  </details>
+ </div>;
+}
+function DeskSettlements({jobs}:{jobs:DeskReadJob[]}){
+ const ended=jobs.filter(j=>!j.state.leg&&!j.state.ticket&&!j.state.protectionTicket&&j.state.history?.some(h=>h.close&&h.size>0)).slice(0,5);
+ if(!ended.length)return null;
+ return <section aria-label="策略退出与结算"><h3>最近策略退出与结算</h3>{ended.map(j=>{
+  const settlement=j.settlement,exit=j.state.history.find(h=>h.close&&h.size>0);
+  return <details key={j.id}><summary>{j.config.symbol} · 策略 #{j.config.strategy!.id} · {deskPhase(j.active,j.state,j.settlementState)} · {exit?.purpose??"自动退出"}</summary>
+   <p>管理编号 {j.id} · 冻结版本 v{j.config.strategy!.configVersion}</p>
+   {settlement?<p>已实现毛盈亏 {fmt(settlement.grossUsdt)} · 手续费 {fmt(settlement.feesUsdt)} · 资金费 {fmt(settlement.fundingUsdt)} · {j.settlementState==="SYNCED"?"净盈亏":"暂估净盈亏"} {fmt(settlement.netUsdt??undefined)} {unit(j.config.venue)} · {settlement.tradeCount} 笔成交</p>:<p>正在同步交易所成交和费用，暂不显示最终净盈亏。</p>}
+   {j.settlementError&&<p role="alert">{deskDisplayError(j.settlementError)}</p>}
+  </details>;
+ })}</section>;
 }

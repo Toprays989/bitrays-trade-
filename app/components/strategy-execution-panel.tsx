@@ -1,4 +1,5 @@
 "use client";
+import {deskPhase,deskDisplayError} from "../../lib/desk-management-read-model";
 import { useCallback,useEffect,useState } from "react";
 import { readJsonResponse } from "../client/runtime";
 import {StrategyContractPicker} from "./strategy-contract-picker";
@@ -7,7 +8,7 @@ import {QUICK_TREND_MODEL} from "../../lib/quick-three-minute";
 import {liveStrategyConfirmation} from "../../lib/strategy-live-policy";
 
 type Binding={strategy_id:number;environment:string;account_id:string;enabled:number;config_version:number;revision:number;policy_json:string;last_seen:number|null;last_result_json:string|null};
-type Snapshot={strategies:{id:number;name:string;published_version:number;model?:string}[];accounts:{account_id:string;name:string;max_open_positions:number;max_entry_notional_usdt:number;max_gross_notional_usdt:number}[];bindings:Binding[];liveAccounts?:{account_id:string;name:string;liveReady:boolean;blockers:string[];maxLeverage:number;maxOrderNotionalUsdt:number}[];jobs?:{model?:string;strategy_id:number;desk_plan_id:string;symbol:string;state:string;settlement_state:string;settlement_json:string|null;last_error:string|null}[];exits?:{symbol:string;position_side:string;request_id:string;status:string;requested_quantity:number;filled_quantity:number}[]};
+type Snapshot={strategies:{id:number;name:string;published_version:number;model?:string}[];accounts:{account_id:string;name:string;max_open_positions:number;max_entry_notional_usdt:number;max_gross_notional_usdt:number}[];bindings:Binding[];liveAccounts?:{account_id:string;name:string;liveReady:boolean;blockers:string[];maxLeverage:number;maxOrderNotionalUsdt:number}[];jobs?:{active:number;model?:string;strategy_id:number;desk_plan_id:string;symbol:string;state:string;settlement_state:string;settlement_json:string|null;last_error:string|null}[];exits?:{symbol:string;position_side:string;request_id:string;status:string;requested_quantity:number;filled_quantity:number}[]};
 export function StrategyExecutionPanel({setToast}:{setToast:(text:string)=>void}){
  const [data,setData]=useState<Snapshot>({strategies:[],accounts:[],bindings:[]});
  const [strategyId,setStrategyId]=useState(0),[account,setAccount]=useState("");
@@ -58,8 +59,8 @@ export function StrategyExecutionPanel({setToast}:{setToast:(text:string)=>void}
  <div className="panel-actions"><button disabled={busy||!slotsValid||!quantityValid||!strategyId||!account||!symbols.length||!modelReady} onClick={()=>void change("SAVE")}>保存绑定并暂停新增</button><button disabled={busy||!slotsValid||!quantityValid||!strategyId||!account||!symbols.length||!modelReady||(environment==="LIVE"&&(!liveAccount?.liveReady||confirmation!==expected))} onClick={()=>void change("START")}>启动 {environment} 自动下单</button><button disabled={busy||!binding?.enabled} onClick={()=>void change("PAUSE")}>暂停新增风险</button></div>
  {binding&&<p>绑定环境 {binding.environment} · {binding.enabled?"运行中":"已暂停"} · 冻结规则 {JSON.parse(binding.policy_json).model===QUICK_TREND_MODEL?'15分钟趋势快单':'旧反弹规则'} · 冻结版本 v{binding.config_version} · {binding.last_seen?`最近评估 ${new Date(binding.last_seen).toLocaleTimeString()}`:"等待后台评估"}</p>}
  {runtimeError&&<p role="alert">{runtimeError}</p>}
- {decisions.map((d,i)=><p key={i}>{d.symbol} · {d.outcome} · {d.reason}</p>)}
- {data.jobs?.filter(j=>j.strategy_id===strategyId).map(j=>{const s=JSON.parse(j.state);const settlement=j.settlement_json?JSON.parse(j.settlement_json):null;return <p key={j.desk_plan_id}>{j.symbol} · DESK {j.desk_plan_id} · {s.leg?`持仓 ${s.leg.left}`:s.ticket?"订单对账中":s.done?"已结束":"等待执行"} · 结算 {j.settlement_state}{settlement?.netUsdt!==null&&settlement?.netUsdt!==undefined?` · ${j.settlement_state==='PENDING'?'当前已观察净盈亏':'净盈亏'} ${settlement.netUsdt} USDT`:j.settlement_state==='UNPRICED'?' · 非 USDT 费用待折算':""}{j.model===QUICK_TREND_MODEL&&s.leg&&!s.strategyCosts?.known?" · 费用待核对，结构和硬保护继续执行":""}{s.error?` · ${s.error}`:""}{j.last_error?` · ${j.last_error}`:""}</p>;})}
+ {decisions.map((d,i)=><p key={i}>{d.symbol} · {d.outcome} · {deskDisplayError(d.reason)}</p>)}
+ {data.jobs?.filter(j=>j.strategy_id===strategyId).map(j=>{const s=JSON.parse(j.state);const settlement=j.settlement_json?JSON.parse(j.settlement_json):null;return <p key={j.desk_plan_id}>{j.symbol} · DESK {j.desk_plan_id} · {deskPhase(j.active,s,j.settlement_state)}{s.leg?` · 持仓 ${s.leg.left}`:""} · 结算 {j.settlement_state}{settlement?.netUsdt!==null&&settlement?.netUsdt!==undefined?` · ${j.settlement_state==='PENDING'?'当前已观察净盈亏':'净盈亏'} ${settlement.netUsdt} USDT`:j.settlement_state==='UNPRICED'?' · 非 USDT 费用待折算':""}{j.model===QUICK_TREND_MODEL&&s.leg&&!s.strategyCosts?.known?" · 费用待核对，结构和硬保护继续执行":""}{s.error?` · ${deskDisplayError(s.error)}`:""}{j.last_error?` · ${j.last_error}`:""}</p>;})}
  {data.exits?.map(e=><p key={e.request_id}>{e.symbol} {e.position_side} · 实盘退出 {e.status} · 已成交 {e.filled_quantity} / 请求 {e.requested_quantity} · 正在核对原订单，禁止重复发送</p>)}
  </section>;
 }

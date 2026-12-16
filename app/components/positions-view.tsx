@@ -354,8 +354,8 @@ export function PositionsView({
         <section className="panel control-panel live-position-panel">
           <div className="panel-head">
             <div>
-              <h2>Binance 实盘持仓</h2>
-              <p>止盈止损由系统内部监控，触发后立即向 Binance 市价减仓</p>
+              <h2>{deskLive?"原管理器 · Binance 实盘持仓":"Binance 实盘持仓"}</h2>
+              <p>{deskLive?"策略 DESK 持仓见上方统一仓位管理。此列表持仓由原管理器继续保护，触发后向 Binance 市价减仓":"止盈止损由系统内部监控，触发后立即向 Binance 市价减仓"}</p>
             </div>
             <div className="panel-actions">
               <div className="detail-account-toolbar">

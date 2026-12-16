@@ -1,3 +1,4 @@
+import {readDeskManagement} from "../../../../lib/desk-management-read-model";
 import { env } from "cloudflare:workers";
 import {assertStrategyDeskAction} from "../../../../lib/strategy-live-dispatch-guard";
 import { requirePermission, isResponse } from "../shared";
@@ -41,7 +42,7 @@ function reply(data: unknown, status = 200) {
   });
 }
 export async function GET(req: Request) {
-  const user = await requirePermission(req, "trade:manual:create");
+  const user = await requirePermission(req, new URL(req.url).searchParams.has("ledger")?"trade:dashboard:view":"trade:manual:create");
   if (isResponse(user)) return user;
   const params = new URL(req.url).searchParams;
   const venue = params.get("venue"),
@@ -73,14 +74,7 @@ export async function GET(req: Request) {
       }
       return reply({ rule: await deskRule(venue, symbol) });
     }
-    const rows = await env.DB.prepare(
-      params.has("ledger")
-        ? "SELECT * FROM desk_plans WHERE owner=? ORDER BY active DESC,updated DESC LIMIT 200"
-        : "SELECT * FROM desk_plans WHERE owner=? AND deleted=0 ORDER BY active DESC,updated DESC LIMIT 200",
-    )
-      .bind(user.email)
-      .all<Row>();
-    return reply({ jobs: rows.results.map(unpack), online: await heartbeat(), serverTime: Date.now() });
+    return reply(await readDeskManagement(env.DB,user.email,params.has("ledger")));
   } catch (e) {
     return reply({ error: safeMessage(e) }, 400);
   }
