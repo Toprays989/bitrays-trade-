@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import {loadBinanceAccountWallet} from '../lib/binance-account-wallet.ts';
 import {privateStateCacheTtl,privateStateCacheKey,mutatesPrivateAccountState} from '../deploy/binance-private-state-cache.mjs';
 
-const balance={totalWalletBalance:'29.71464387',totalUnrealizedProfit:'-0.27600000',totalMarginBalance:'29.43864387',totalPositionInitialMargin:'8.57600000',totalOpenOrderInitialMargin:'0.00000000',availableBalance:'20.86264369'};
+const balance={totalWalletBalance:'100.00000000',totalUnrealizedProfit:'-2.00000000',totalMarginBalance:'98.00000000',totalPositionInitialMargin:'23.00000000',totalOpenOrderInitialMargin:'0.00000000',availableBalance:'75.00000000'};
 function reader(wallet=balance,config={canTrade:true}){const calls=[];return {calls,read:async path=>{calls.push(path);return {data:path==='/fapi/v3/account'?wallet:config,latencyMs:2,usedWeight:5};}};}
 
 test('V3 balance without canTrade uses authoritative account configuration and preserves actual money',async()=>{
  const r=reader(),wallet=await loadBinanceAccountWallet(r.read);
  assert.equal(Object.hasOwn(balance,'canTrade'),false);assert.equal(wallet.canTrade,true);
- assert.equal(wallet.totalMarginBalance,29.43864387);assert.equal(wallet.availableBalance,20.86264369);
+ assert.equal(wallet.totalMarginBalance,98);assert.equal(wallet.availableBalance,75);
  assert.deepEqual(r.calls,['/fapi/v3/account','/fapi/v1/accountConfig']);
 });
 test('explicit exchange trading denial is never bypassed by balance or prior verification',async()=>{
