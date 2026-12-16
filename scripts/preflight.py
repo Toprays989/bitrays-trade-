@@ -394,6 +394,26 @@ fi
 ) | tar -xf - -C "$snapshot/data"
 
 [ "$(find "$snapshot/data" -type f -name '*.sqlite' | wc -l)" -ge 1 ]
+# Merge WAL on the frozen COPY, never on the production files. This leaves a
+# standalone, integrity-checked SQLite database for restoration.
+docker run --rm -i --network none --entrypoint node \
+  --mount "type=bind,src=$snapshot/data,dst=/snapshot" \
+  nexus-quant-contract-trader:latest - <<'NODE'
+const fs=require('node:fs'),path=require('node:path'),{DatabaseSync}=require('node:sqlite');
+function walk(root){for(const e of fs.readdirSync(root,{withFileTypes:true})){
+  const p=path.join(root,e.name);if(e.isDirectory())walk(p);
+  else if(p.endsWith('.sqlite')){
+    const db=new DatabaseSync(p);
+    const checkpoint=db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    if(checkpoint.busy)throw new Error('Snapshot checkpoint busy');
+    const check=db.prepare('PRAGMA quick_check').get();
+    if(Object.values(check)[0]!=='ok')throw new Error('Snapshot integrity failed');
+    db.close();
+    for(const suffix of ['-wal','-shm'])if(fs.existsSync(p+suffix))fs.unlinkSync(p+suffix);
+  }
+}}
+walk('/snapshot');
+NODE
 GZIP=-1 tar -chzf - -C "$root" current -C "$snapshot" data
 '''
     _, stdout, stderr = client.exec_command(command, timeout=3600)
