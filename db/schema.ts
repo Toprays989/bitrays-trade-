@@ -160,6 +160,27 @@ export const strategies = sqliteTable(
  * strategy traces.  Rows only exist for occupied seats; releasing a seat
  * deletes the row, so restart recovery is deterministic and bounded.
  */
+export const strategyExecutionBindings = sqliteTable("strategy_execution_bindings",{
+  strategyId:integer("strategy_id").primaryKey().references(()=>strategies.id),
+  ownerEmail:text("owner_email").notNull(),
+  environment:text("environment",{enum:["PAPER","LIVE"]}).notNull(),
+  accountId:text("account_id").notNull(),enabled:integer("enabled").notNull().default(0),
+  configVersion:integer("config_version").notNull(),policyJson:text("policy_json").notNull(),
+  revision:integer("revision").notNull().default(1),lastSeen:integer("last_seen"),lastResultJson:text("last_result_json"),
+  createdAt:integer("created_at").notNull(),updatedAt:integer("updated_at").notNull(),
+});
+
+export const unifiedExitCommands = sqliteTable("unified_exit_commands",{
+  id:text("id").primaryKey(),accountKey:text("account_key").notNull(),symbol:text("symbol").notNull(),
+  positionSide:text("position_side").notNull(),requestId:text("request_id").notNull(),intentJson:text("intent_json").notNull(),
+  status:text("status",{enum:["SUBMITTING","UNKNOWN","PARTIAL","COMPLETE","CANCELED"]}).notNull(),
+  requestedQuantity:real("requested_quantity").notNull(),filledQuantity:real("filled_quantity").notNull().default(0),responseJson:text("response_json"),
+  createdAt:integer("created_at").notNull(),updatedAt:integer("updated_at").notNull(),
+},table=>[
+  uniqueIndex("unified_exit_request").on(table.accountKey,table.requestId),
+  uniqueIndex("unified_exit_one_writer").on(table.accountKey,table.symbol,table.positionSide).where(sql`${table.status} IN ('SUBMITTING','UNKNOWN','PARTIAL')`),
+]);
+
 export const simpleReboundSlots = sqliteTable(
   "simple_rebound_slots",
   {
@@ -1508,6 +1529,9 @@ export const paperAccounts = sqliteTable(
     feeRateBps: real("fee_rate_bps").notNull().default(4),
     revision: integer("revision").notNull().default(1),
     ledgerOpeningBalanceUsdt: real("ledger_opening_balance_usdt"),
+    maxOpenPositions: integer("max_open_positions").notNull().default(20),
+    maxEntryNotionalUsdt: real("max_entry_notional_usdt").notNull().default(0),
+    maxGrossNotionalUsdt: real("max_gross_notional_usdt").notNull().default(0),
     status: text("status", { enum: ["ACTIVE", "PAUSED", "CLOSED"] }).notNull().default("ACTIVE"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
@@ -1544,6 +1568,8 @@ export const paperOrders = sqliteTable(
     exitReason: text("exit_reason"),
     realizedPnlUsdt: real("realized_pnl_usdt").notNull().default(0),
     feeUsdt: real("fee_usdt").notNull().default(0),
+    managerKey: text("manager_key").notNull().default("MANUAL"),
+    exitPolicyJson: text("exit_policy_json").notNull().default("{}"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
@@ -1589,6 +1615,10 @@ export const paperPositions = sqliteTable(
     exitReason: text("exit_reason"),
     realizedPnlUsdt: real("realized_pnl_usdt").notNull().default(0),
     revision: integer("revision").notNull().default(1),
+    managerKey: text("manager_key").notNull().default("MANUAL"),
+    strategyId: integer("strategy_id"),
+    configVersion: integer("config_version"),
+    exitPolicyJson: text("exit_policy_json").notNull().default("{}"),
     status: text("status", { enum: ["OPEN", "CLOSED"] }).notNull().default("OPEN"),
     openedAt: integer("opened_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),

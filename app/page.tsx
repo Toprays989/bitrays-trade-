@@ -194,6 +194,7 @@ import { MovingProtectionReviewCard } from "./components/moving-protection-revie
 import { DailyOperationsView } from "./components/daily-operations-view";
 import { ManualOrderBoard } from "./components/manual-order-board";
 import { PaperTradingView } from "./components/paper-trading-view";
+import { StrategyExecutionPanel } from "./components/strategy-execution-panel";
 
 type Market = {
   symbol: string;
@@ -5243,6 +5244,7 @@ function WorkspacePage({
   if (active === "auto")
     return (
       <div className="work-page">
+        <StrategyExecutionPanel setToast={setToast} />
         <section className="panel brain-status-strip" aria-label="NEXUS大脑运行摘要">
           <span>
             大脑 <b>{visibleConfiguredStrategies.length}</b>

@@ -74,7 +74,7 @@ async function runCycle() {
 createServer((request, response) => {
   if (request.url !== "/health") { response.statusCode = 404; response.end(); return; }
   const successAgeMs = lastSuccessAt ? Date.now() - lastSuccessAt : null;
-  const ok = failures === 0 && successAgeMs !== null && successAgeMs <= Math.max(timeoutMs * 2, intervalMs * 3);
+  const ok = failures === 0 && successAgeMs !== null && successAgeMs <= Math.max(timeoutMs * 2, nextDelayMs + timeoutMs, intervalMs * 3);
   response.statusCode = ok ? 200 : 503;
   response.setHeader("content-type", "application/json; charset=utf-8");
   response.end(JSON.stringify({ ok, status: ok ? "HEALTHY" : "DEGRADED", running, failures, lastAttemptAt: lastAttemptAt || null, lastSuccessAt: lastSuccessAt || null, successAgeMs, lastFailure, lastResult, idleIntervalMs, nextDelayMs }));

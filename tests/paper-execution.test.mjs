@@ -7,7 +7,8 @@ import { runPaperCycle } from "../lib/paper-engine.ts";
 
 function fixture(){
  const sqlite=new DatabaseSync(":memory:");
- for(const f of ['0087_paper_trading_core.sql','0088_paper_protection_plans.sql','0096_paper_execution_ledger.sql'])sqlite.exec(readFileSync('drizzle/'+f,'utf8'));
+ sqlite.exec("CREATE TABLE strategies(id INTEGER PRIMARY KEY,status TEXT)");
+ for(const f of ['0087_paper_trading_core.sql','0088_paper_protection_plans.sql','0096_paper_execution_ledger.sql','0097_unified_trading_pipeline.sql'])sqlite.exec(readFileSync('drizzle/'+f,'utf8'));
  sqlite.exec("INSERT INTO paper_accounts(owner_email,account_id,name,initial_balance_usdt,balance_usdt,available_balance_usdt,fee_rate_bps,ledger_opening_balance_usdt,created_at,updated_at) VALUES('owner','PAPER-TEST','test',10000,10000,10000,4,10000,0,0),('other','PAPER-OTHER','other',10000,10000,10000,4,10000,0,0)");
  let fail=-1;
  const db={prepare(sql){return {sql,values:[],bind(...values){return {...this,values};},async first(){return sqlite.prepare(this.sql).get(...this.values)??null;},async all(){return {results:sqlite.prepare(this.sql).all(...this.values)};},async run(){return {meta:sqlite.prepare(this.sql).run(...this.values)};}};},async batch(statements){sqlite.exec('BEGIN IMMEDIATE');try{const results=statements.map((s,i)=>{if(i===fail)throw Error('injected failure');return {meta:sqlite.prepare(s.sql).run(...s.values)};});sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};

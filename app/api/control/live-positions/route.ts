@@ -1823,8 +1823,8 @@ export async function POST(request: Request) {
       ? Number.MAX_SAFE_INTEGER
       : closeQuantity;
     const result = body.orderType === "LIMIT"
-      ? await submitLiveReduceLimitFokOrder(keys, { symbol: position.symbol, positionSide: position.positionSide, quantity: submitQuantity, price: body.price!, clientOrderId })
-      : await submitLiveReduceMarketOrder(keys, { symbol: position.symbol, positionSide: position.positionSide, quantity: submitQuantity, clientOrderId, quantityStep: symbol.quantityStep });
+      ? await submitLiveReduceLimitFokOrder(keys, { executionScope:{owner:position.ownerEmail,accountId:position.accountId},symbol: position.symbol, positionSide: position.positionSide, quantity: submitQuantity, price: body.price!, clientOrderId })
+      : await submitLiveReduceMarketOrder(keys, { executionScope:{owner:position.ownerEmail,accountId:position.accountId},symbol: position.symbol, positionSide: position.positionSide, quantity: submitQuantity, clientOrderId, quantityStep: symbol.quantityStep });
     let executionData: Awaited<ReturnType<typeof queryLiveOrder>>["data"] =
       result.data;
     let execution = resolveFilledExecution(

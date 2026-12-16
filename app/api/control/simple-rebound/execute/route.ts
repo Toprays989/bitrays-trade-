@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import { env } from "cloudflare:workers";
 import { getDb } from "../../../../../db";
 import { exchangeCredentials, strategies, tradingAccounts } from "../../../../../db/schema";
 import { getBinanceLiveContractRule } from "../../../../../lib/binance-usdm-live";
@@ -44,6 +45,8 @@ export async function POST(request: Request) {
   const [strategy] = await db.select().from(strategies).where(and(eq(strategies.id, strategyId), eq(strategies.ownerEmail, user.email))).limit(1);
   if (!strategy || strategy.strategyType !== "SIMPLE_REBOUND")
     return Response.json({ error: "策略不存在或不是 SIMPLE_REBOUND" }, { status: 404 });
+  const binding=await env.DB.prepare("SELECT strategy_id FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='LIVE' AND enabled=1 AND config_version=?").bind(strategy.id,user.email,strategy.accountId,strategy.publishedVersion).first();
+  if(!binding)return Response.json({error:"该策略尚未绑定统一 LIVE 执行链路，请先完成 PAPER 验证"},{status:409});
   let config: unknown;
   try { config = JSON.parse(strategy.configJson || "{}"); } catch { return Response.json({ error: "SIMPLE_REBOUND 配置不是有效 JSON" }, { status: 409 }); }
   if (!validateSimpleReboundConfig(config))

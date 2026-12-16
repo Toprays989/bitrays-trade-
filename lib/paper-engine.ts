@@ -1,29 +1,34 @@
-import { closePaper,executePaper,type PaperDb } from "./paper-ledger.ts";
-import { paperExitReason,type PaperPosition,type PaperDirection } from "./paper-execution-model.ts";
+import { closePaper,executePaper,changePaper,type PaperDb } from "./paper-ledger.ts";
+import { type PaperPosition,type PaperDirection } from "./paper-execution-model.ts";
+import { decideManagedExit } from "./unified-trading-policy.ts";
 
 export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Promise<Map<string,number>>,owner?:string){
   const pending=(await db.prepare(`SELECT o.*,a.account_id FROM paper_orders o JOIN paper_accounts a ON a.id=o.paper_account_id WHERE o.status='NEW' AND a.status='ACTIVE' AND (? IS NULL OR o.owner_email=?) ORDER BY o.updated_at,o.id LIMIT 100`).bind(owner??null,owner??null).all<{
-    id:number;owner_email:string;account_id:string;symbol:string;direction:PaperDirection;quantity:number;limit_price:number;take_profit_plan_json:string;stop_loss_plan_json:string;
+    id:number;owner_email:string;account_id:string;symbol:string;direction:PaperDirection;quantity:number;limit_price:number;take_profit_plan_json:string;stop_loss_plan_json:string;manager_key:string;strategy_id:number|null;config_version:number|null;exit_policy_json:string;
   }>()).results;
-  const open=(await db.prepare("SELECT p.*,a.account_id FROM paper_positions p JOIN paper_accounts a ON a.id=p.paper_account_id WHERE p.status='OPEN' AND (? IS NULL OR p.owner_email=?) ORDER BY p.updated_at,p.id LIMIT 100").bind(owner??null,owner??null).all<PaperPosition&{symbol:string;owner_email:string;account_id:string}>()).results;
-  const marks=await readMarks([...new Set([...pending.map(o=>o.symbol),...open.map(p=>p.symbol)])]);
+  const open=(await db.prepare("SELECT p.*,a.account_id FROM paper_positions p JOIN paper_accounts a ON a.id=p.paper_account_id WHERE p.status='OPEN' AND (? IS NULL OR p.owner_email=?) ORDER BY p.updated_at,p.id LIMIT 100").bind(owner??null,owner??null).all<PaperPosition&{symbol:string;owner_email:string;account_id:string;opened_at:number;exit_policy_json:string}>()).results;
+  const marks=await readMarks([...new Set([...pending.map(o=>o.symbol),...open.map(p=>p.symbol)])]).catch(()=>new Map<string,number>());
   let filled=0,closed=0,errors=0;
   for(const p of open){
     const price=marks.get(p.symbol);
     if(!price){errors++;continue;}
-    try{const reason=paperExitReason(p,price);if(reason){await closePaper(db,p.owner_email,p.id,price,reason,`AUTO-${p.id}-${p.revision}-${reason}`,p.revision);closed++;}}
+    try{const reason=decideManagedExit(p,price);if(reason){await closePaper(db,p.owner_email,p.id,price,reason,`AUTO-${p.id}-${p.revision}-${reason}`,p.revision);closed++;}}
     catch{
       const current=await db.prepare("SELECT status,revision FROM paper_positions WHERE id=?").bind(p.id).first<{status:string;revision:number}>();
       if(current?.status==="OPEN"&&current.revision===p.revision)errors++;
     }
   }
   for(const o of pending){
-    const price=marks.get(o.symbol);
-    if(!price){errors++;continue;}
-    if(o.direction==="LONG"?price>o.limit_price:price<o.limit_price)continue;
     // A preceding protective exit may already have cancelled this order.
     if(!await db.prepare("SELECT id FROM paper_orders WHERE id=? AND status='NEW'").bind(o.id).first())continue;
-    try{await executePaper(db,{owner:o.owner_email,accountId:o.account_id,symbol:o.symbol,direction:o.direction,quantity:o.quantity,price,pendingOrderId:o.id,requestId:`LIMIT-${o.id}-FILL`,takeProfitPlan:JSON.parse(o.take_profit_plan_json),stopLossPlan:JSON.parse(o.stop_loss_plan_json),sourceBusiness:"PAPER_LIMIT"});filled++;}
+    try{
+      const binding=o.manager_key==="MANUAL"?null:await db.prepare("SELECT revision FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='PAPER' AND enabled=1 AND config_version=? AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')").bind(o.strategy_id,o.owner_email,o.account_id,o.config_version).first<{revision:number}>();
+      if(o.manager_key!=="MANUAL"&&!binding){await changePaper(db,o.owner_email,"CANCEL_ORDER",o.id,`PAUSED-LIMIT-${o.id}`);continue;}
+      const price=marks.get(o.symbol);
+      if(!price){errors++;continue;}
+      if(o.direction==="LONG"?price>o.limit_price:price<o.limit_price)continue;
+      await executePaper(db,{owner:o.owner_email,accountId:o.account_id,symbol:o.symbol,direction:o.direction,quantity:o.quantity,price,pendingOrderId:o.id,requestId:`LIMIT-${o.id}-FILL`,takeProfitPlan:JSON.parse(o.take_profit_plan_json),stopLossPlan:JSON.parse(o.stop_loss_plan_json),sourceBusiness:"PAPER_LIMIT",managerKey:o.manager_key,strategyId:o.strategy_id??undefined,configVersion:o.config_version??undefined,exitPolicy:JSON.parse(o.exit_policy_json),bindingRevision:binding?.revision});filled++;
+    }
     catch{if(await db.prepare("SELECT id FROM paper_orders WHERE id=? AND status='NEW'").bind(o.id).first())errors++;}
   }
   // Rotate bounded batches, including stale symbols, so the oldest 100 cannot

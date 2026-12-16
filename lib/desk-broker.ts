@@ -14,11 +14,11 @@ import {
   getBinanceLiveAccountBalance,
   signedLiveRequest,
   submitLiveEntryOrder,
-  submitLiveReduceMarketOrder,
   cancelLiveOrder,
   queryLiveOrder,
   BinanceLiveError,
 } from "./binance-usdm-live";
+import { submitLiveReduceMarketOrder } from "./execution/exchange-order-gateway";
 import {
   cancelBinanceSpotOrder,
   getBinanceSpotAccount,
@@ -198,6 +198,7 @@ export async function prepareExecution(
         (
           await submitLiveReduceMarketOrder(keys, {
             ...common,
+            executionScope: { owner: c.ownerEmail, accountId: p.accountId },
             quantityStep: r.step,
           })
         ).data.orderId,

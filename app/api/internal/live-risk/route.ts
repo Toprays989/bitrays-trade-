@@ -8711,6 +8711,7 @@ export async function POST(request: Request) {
       });
       const orderSubmitStartedAt = Date.now();
       const result = await submitLiveReduceMarketOrder(keys, {
+        executionScope: { owner: position.ownerEmail, accountId: position.accountId },
         symbol: position.symbol,
         positionSide: position.positionSide,
         quantity: closeQuantity,

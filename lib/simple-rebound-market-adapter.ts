@@ -42,7 +42,8 @@ export async function loadSimpleReboundMarketRows() {
     .sort((left, right) => right.quoteVolume - left.quoteVolume)
     .slice(0, 30);
   const symbols = ranked.map((contract) => contract.symbol.trim().toUpperCase());
-  const marks = await getBinanceLiveMarkPrices(symbols, { includeHistory: true });
+  const now=Date.now();
+  const marks = (await getBinanceLiveMarkPrices(symbols, { includeHistory: true })).filter(mark=>now-mark.time<=5000&&now-mark.time>=-2000&&now-mark.receivedAt<=5000&&now-mark.receivedAt>=-2000);
   const candlesBySymbol = new Map(
     marks.map((mark) => [
       mark.symbol.trim().toUpperCase(),

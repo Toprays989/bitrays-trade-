@@ -1175,6 +1175,7 @@ async function rollbackFilledLeg(input: {
     const current = await getLivePositionSnapshot(input.keys, input.position.symbol, input.position.positionSide);
     if (!(current.quantity > 0)) return { ok: true, status: "ALREADY_FLAT" };
     const result = await submitLiveReduceMarketOrder(input.keys, {
+      executionScope:{owner:input.position.ownerEmail,accountId:input.position.accountId},
       symbol: input.position.symbol,
       positionSide: input.position.positionSide,
       quantity: current.quantity,

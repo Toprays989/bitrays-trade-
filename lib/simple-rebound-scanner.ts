@@ -2,8 +2,11 @@ import {
   evaluateSimpleThreeMinuteEntry,
   type SimpleThreeMinuteEntryResult,
 } from "./simple-three-minute-entry.ts";
+import type {EntryContractRule} from "./unified-trading-policy.ts";
 
 export type SimpleReboundMarketRow = Readonly<{
+  contractRule?:EntryContractRule;
+  eventAtMs?: number;
   symbol: string;
   dailyVolumeRank: number;
   markPrices: readonly number[];
@@ -18,6 +21,8 @@ export type SimpleReboundCandidate = Readonly<{
 }>;
 
 export type SimpleReboundVolumeRow = Readonly<{
+  contractRule?:EntryContractRule;
+  eventAtMs?: number;
   symbol: string;
   quoteVolume24h: number;
   markPrices: readonly number[];
@@ -34,6 +39,8 @@ export function buildSimpleReboundMarketRows(
     .sort((left, right) => right.quoteVolume24h - left.quoteVolume24h)
     .slice(0, 30)
     .map((row, index) => ({
+      eventAtMs:row.eventAtMs,
+      contractRule:row.contractRule,
       symbol: row.symbol.trim().toUpperCase(),
       dailyVolumeRank: index + 1,
       markPrices: row.markPrices,
