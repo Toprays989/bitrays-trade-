@@ -34,8 +34,8 @@ export async function runBoundLiveStrategies(strategyId?:number){
    entering||=!!binding.enabled&&!archived;
    const context=await strategyLiveContext(binding.owner_email,binding.account_id,!!binding.enabled&&!archived);
    const now=Date.now(),prior=await env.DB.prepare("SELECT seen FROM strategy_live_account_snapshots WHERE owner_email=? AND account_id=?").bind(binding.owner_email,binding.account_id).first<{seen:number}>();
-   if(!prior||now-prior.seen>10000){
-    const book=await getLiveAccountPositionSnapshots(context.keys),observedAt=Date.now();
+   if(!prior||now-prior.seen>10000||prior.seen<(binding.updated_at??0)){
+    const observedAt=Date.now(),book=await getLiveAccountPositionSnapshots(context.keys);
     const wallet=await getBinanceLiveAccountBalance(context.keys);
     tradingAssert(wallet.canTrade,"币安账户当前不允许交易，请检查账户交易权限");
     tradingAssert(Number.isFinite(wallet.totalMarginBalance)&&wallet.totalMarginBalance>0,"币安合约账户权益不足，无法新增风险");

@@ -7,12 +7,13 @@ import {QUICK_TREND_MODEL,quickTrendSignal,quickExitPolicy,type QuickMarketRow} 
 
 export type StrategyBinding = {
   strategy_id:number;owner_email:string;environment:"PAPER"|"LIVE";account_id:string;
-  enabled:number;config_version:number;policy_json:string;revision:number;
+  enabled:number;config_version:number;policy_json:string;revision:number;updated_at?:number;
 };
-export type StrategyRiskPolicy = {maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;allowedSymbols:string[];holdMs:number;stopLossPercent?:number;takeProfitPercent?:number;model?:typeof QUICK_TREND_MODEL;sizingMode?:StrategySizingMode};
+export type StrategyRiskPolicy = {maxPositions:number;orderNotionalUsdt:number;maxGrossNotionalUsdt:number;maxTotalQuantity?:number;allowedSymbols:string[];holdMs:number;stopLossPercent?:number;takeProfitPercent?:number;model?:typeof QUICK_TREND_MODEL;sizingMode?:StrategySizingMode};
 export function parseStrategyRiskPolicy(value:unknown):StrategyRiskPolicy {
   const p=value as StrategyRiskPolicy;
-  tradingAssert(p&&Number.isInteger(p.maxPositions)&&p.maxPositions>=1&&p.maxPositions<=5,"策略持仓上限须为 1–5");
+  tradingAssert(p&&Number.isInteger(p.maxPositions)&&p.maxPositions>=1&&p.maxPositions<=5,"同时持仓合约数上限须为 1–5 的整数");
+  tradingAssert(p.maxTotalQuantity===undefined||Number.isFinite(p.maxTotalQuantity)&&p.maxTotalQuantity>0,"策略持仓总手数上限必须为正数，支持小数");
   tradingAssert(p.sizingMode===undefined||p.sizingMode==="FIXED_NOTIONAL"||p.sizingMode==="EXCHANGE_MINIMUM","下单数量模式无效");
   tradingAssert(Number.isFinite(p.orderNotionalUsdt)&&p.orderNotionalUsdt>0&&Number.isFinite(p.maxGrossNotionalUsdt)&&p.maxGrossNotionalUsdt>0,"策略单笔或总敞口参数无效");
   tradingAssert(p.sizingMode==="EXCHANGE_MINIMUM"||p.maxGrossNotionalUsdt>=p.orderNotionalUsdt,`单笔名义金额 ${p.orderNotionalUsdt} USDT 超过策略总名义敞口 ${p.maxGrossNotionalUsdt} USDT`);
@@ -20,7 +21,7 @@ export function parseStrategyRiskPolicy(value:unknown):StrategyRiskPolicy {
   tradingAssert(Number.isFinite(p.holdMs)&&p.holdMs>=1000&&p.holdMs<=86400000,"策略持仓时长无效");
   for(const v of [p.stopLossPercent,p.takeProfitPercent])tradingAssert(v===undefined||Number.isFinite(v)&&v>0&&v<100,"价格止盈止损参数无效");
   tradingAssert(p.model===undefined||p.model===QUICK_TREND_MODEL,"策略模型版本无效");
-  return {maxPositions:p.maxPositions,orderNotionalUsdt:p.orderNotionalUsdt,maxGrossNotionalUsdt:p.maxGrossNotionalUsdt,allowedSymbols:[...new Set(p.allowedSymbols)].sort(),holdMs:p.holdMs,...(p.stopLossPercent!==undefined?{stopLossPercent:p.stopLossPercent}:{}),...(p.model!==QUICK_TREND_MODEL&&p.takeProfitPercent!==undefined?{takeProfitPercent:p.takeProfitPercent}:{}),...(p.model?{model:p.model}:{}),...(p.sizingMode==="EXCHANGE_MINIMUM"?{sizingMode:p.sizingMode}:{})};
+  return {maxPositions:p.maxPositions,...(p.maxTotalQuantity!==undefined?{maxTotalQuantity:p.maxTotalQuantity}:{}),orderNotionalUsdt:p.orderNotionalUsdt,maxGrossNotionalUsdt:p.maxGrossNotionalUsdt,allowedSymbols:[...new Set(p.allowedSymbols)].sort(),holdMs:p.holdMs,...(p.stopLossPercent!==undefined?{stopLossPercent:p.stopLossPercent}:{}),...(p.model!==QUICK_TREND_MODEL&&p.takeProfitPercent!==undefined?{takeProfitPercent:p.takeProfitPercent}:{}),...(p.model?{model:p.model}:{}),...(p.sizingMode==="EXCHANGE_MINIMUM"?{sizingMode:p.sizingMode}:{})};
 }
 
 export async function runQuickPaperPipeline(db:PaperDb,binding:StrategyBinding,market:QuickMarketRow[],now=Date.now()){
