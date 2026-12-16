@@ -7,13 +7,14 @@ import {tradingFixture} from './helpers/trading-db.mjs';
 import * as plans from '../lib/desk-plan.ts';
 import * as dispatch from '../lib/strategy-live-dispatch-guard.ts';
 import * as partial from '../lib/desk-partial-protection.ts';
+import * as missing from '../lib/desk-missing-order.ts';
 import {buildStrategyDeskPlan,parseLiveStrategyPolicy} from '../lib/strategy-live-policy.ts';
 import {reserveStrategyLivePlan} from '../lib/strategy-live-admission.ts';
 import {assertStrategyWalletBudget} from '../lib/strategy-live-wallet-budget.ts';
 
 // Execute the actual runner (only framework imports / exchange I/O are injected).
 const runnerJs=ts.transpileModule(readFileSync('lib/desk-runner.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-async function fixture({available=20,unknown=false,permission=true}={}){
+async function fixture({available=20,unknown=false,permission=true,preparationFailure=false}={}){
  const f=tradingFixture(),now=Date.now();
  const policy=parseLiveStrategyPolicy({...f.policy,maxTotalQuantity:.5,leverage:5,stopLossPercent:1,takeProfitPercent:2});
  f.bind(1,{environment:'LIVE',account_id:'live-account',policy_json:JSON.stringify(policy)});
@@ -32,12 +33,14 @@ async function fixture({available=20,unknown=false,permission=true}={}){
  const broker={async prepareExecution(credential,p,s,t){if(!t.close)await assertStrategyWalletBudget(f.db,'owner',p,available,[],30);return async()=>{
    const stored=JSON.parse(f.sql.prepare('SELECT state FROM desk_plans WHERE id=?').get(job.id).state);
    assert.equal(stored.ticket.id,t.id,'client ID must be durably saved before any exchange write');
+   if(preparationFailure)throw new missing.DeskEntryNotSubmittedError(-2027);
    sent.push({id:t.id,close:t.close,size:t.size});return unknown?undefined:'exchange-'+sent.length;
  };},async lookup(credential,p,t){queries++;return {id:t.exchangeId,filled:unknown?0:t.size,price:100,status:unknown?'UNKNOWN':'FILLED'};},async cancelTicket(){throw Error('Unexpected cancellation');},async manageNative(){throw Error('Unexpected native protection');}};
  const modules={
   'cloudflare:workers':{env:{DB:f.db}},'drizzle-orm':{and(){},eq(){}},'../db':{getDb:()=>chain},'../db/schema':{exchangeCredentials:{},tradingAccounts:{},userAccess:{}},
   './control-access-policy':{resolveStoredAccess:()=>({permissions:rights})},'./live-trading-control':{liveTradingAllowedByServer:async()=>true},
   './desk-plan':plans,'./desk-market':{deskRule:async()=>({...rule,time:Date.now()})},'./desk-partial-protection':partial,'./strategy-live-dispatch-guard':dispatch,'./desk-broker':broker,
+  './desk-missing-order':missing,
  };
  const exports={};runInNewContext(runnerJs,{exports,require(id){assert.ok(id in modules,'unexpected dependency '+id);return modules[id];},Date,JSON,Error,crypto:globalThis.crypto,console});
  const state=()=>JSON.parse(f.sql.prepare('SELECT state FROM desk_plans WHERE id=?').get(job.id).state);
@@ -64,4 +67,13 @@ test('current wallet insufficiency still blocks a real runner entry, independent
 test('removing turnover checks never bypasses live permissions or binding pause',async()=>{
  const f=await fixture({permission:false});await f.tick();assert.equal(f.sent.length,0);assert.match(f.state().error,/权限不足/);f.sql.close();
  const g=await fixture();g.sql.exec('UPDATE strategy_execution_bindings SET enabled=0,revision=revision+1');await g.tick();assert.equal(g.sent.length,0);assert.match(g.state().error,/策略已暂停/);g.sql.close();
+});
+
+test('actual DESK runner ends a known pre-order failure without leaving funds or a strategy seat reserved',async()=>{
+ const f=await fixture({preparationFailure:true});try{
+  await f.tick();const s=f.state();assert.equal(f.sent.length,0);assert.equal(s.ticket,undefined);assert.equal(s.done,true);assert.equal(s.history[0].status,'REJECTED');assert.equal(s.history[0].submissionFailureCode,-2027);
+  assert.equal(f.sql.prepare('SELECT active FROM desk_plans WHERE id=?').get(f.job.id).active,0);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM position_management_owners').get().n,0);
+  await f.tick();assert.equal(f.sent.length,0);assert.match(s.error,/尚未发送/);
+ }finally{f.sql.close();}
 });

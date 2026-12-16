@@ -18,8 +18,9 @@ export async function syncQuickStrategyCosts(){
   const keys={apiKey:await decryptCredential(c.apiKeyCiphertext,c.apiKeyIv,credentialContext(row.owner_email,p.accountId,"api-key")),secretKey:await decryptCredential(c.secretKeyCiphertext,c.secretKeyIv,credentialContext(row.owner_email,p.accountId,"secret-key"))};
   const orders=s.history.filter(h=>!h.close&&h.size>0),trades=new Map<string,SettlementTrade[]>();
   for(const o of orders)if(o.exchangeId)trades.set(o.exchangeId,await getBinanceLiveOrderTrades(keys,p.symbol,o.exchangeId));
-  const funding=await getBinanceLiveFundingIncomeRange(keys,p.symbol,s.strategyOpenedAt??s.lastAt!,Date.now());
-  const costs=quickPositionCosts(p.symbol,orders,trades,funding,s.leg!.left);
+  let fundingObservedAt=Date.now();
+  const funding=await getBinanceLiveFundingIncomeRange(keys,p.symbol,s.strategyOpenedAt??s.lastAt!,Date.now(),at=>{fundingObservedAt=at;});
+  const costs=quickPositionCosts(p.symbol,orders,trades,funding,s.leg!.left,fundingObservedAt);
   await env.DB.prepare("UPDATE strategy_live_jobs SET management_json=?,management_token=NULL WHERE signal_id=? AND management_token=?").bind(JSON.stringify(costs),row.signal_id,token).run();
  }catch{
   await env.DB.prepare("UPDATE strategy_live_jobs SET management_json=NULL,management_token=NULL WHERE signal_id=? AND management_token=?").bind(row.signal_id,token).run();

@@ -54,6 +54,9 @@ export type Plan = {
   cap: number;
 };
 export type Ticket = {
+  absenceEvidence?: import("./desk-missing-order.ts").OrderAbsenceEvidence;
+  reconciliationFailures?: number;
+  submissionFailureCode?: number;
   id: string;
   side: Direction;
   size: number;
@@ -114,6 +117,8 @@ export type State = {
   previous?: number;
   observed?: number;
   history: {
+    absenceEvidence?: Ticket["absenceEvidence"];
+    submissionFailureCode?: number;
     exchangeId?: string;
     basis?: number;
     requested?: number;
@@ -474,6 +479,8 @@ export function settle(
   s.history = [
     {
       id: t.id,
+      absenceEvidence: t.absenceEvidence?.confirmedAt ? t.absenceEvidence : undefined,
+      submissionFailureCode: t.submissionFailureCode,
       requested: t.size,
       limit: t.limit,
       signalPrice: t.signalPrice,
@@ -508,7 +515,7 @@ export function settle(
   ].slice(0, 100);
   if (!cumulativeFilled && terminal) {
     if (t.key !== "ADD") s.paused = true;
-    s.error = "订单终止，未成交";
+    s.error = t.absenceEvidence?.confirmedAt ? "对账确认无订单、成交及仓位，已释放预留" : "订单终止，未成交";
     if (p.mode === "MANUAL" && !s.leg) s.done = true;
   } else if (filled > 0 && (t.key === "ADD" || (!t.close && booked > 0 && s.leg))) {
     const l = s.leg;

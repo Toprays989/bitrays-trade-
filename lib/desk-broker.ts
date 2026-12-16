@@ -21,6 +21,7 @@ import {
   BinanceLiveError,
 } from "./binance-usdm-live";
 import { submitLiveReduceMarketOrder } from "./execution/exchange-order-gateway";
+import { confirmMissingDeskEntry, runPreparedDeskEntry } from "./desk-missing-order";
 import {
   cancelBinanceSpotOrder,
   getBinanceSpotAccount,
@@ -208,7 +209,7 @@ export async function prepareExecution(
   const wallet = await getBinanceLiveAccountBalance(keys);
   if(p.strategy)await assertStrategyWalletBudget(env.DB,c.ownerEmail,p,wallet.availableBalance,book.positions.map(x=>`${x.symbol}:${x.positionSide}`),wallet.totalMarginBalance);
   check(wallet.availableBalance > (value * 1.01) / p.leverage, "保证金不足");
-  return async () => {
+  return () => runPreparedDeskEntry(async markOrderRequest => {
     try {
       await signedLiveRequest(keys, "POST", "/fapi/v1/marginType", {
         symbol,
@@ -228,13 +229,13 @@ export async function prepareExecution(
           timeInForce: "GTC",
           positionMode: c.positionMode,
           requireExactLeverage: true,
-        })
+        }, markOrderRequest)
       ).data.orderId,
     );
-  };
+  });
 }
 
-export async function lookup(c: Account, p: Plan, t: Ticket) {
+export async function lookup(c: Account, p: Plan, t: Ticket, state?: State) {
   if (c.exchange === "KRAKEN_FUTURES") {
     const keys = await krakenAccountKeys(c);
     const relay = krakenTransport();
@@ -285,10 +286,26 @@ export async function lookup(c: Account, p: Plan, t: Ticket) {
     return { ...result, price };
   }
   const keys = await binance(c);
-  const row =
-    c.exchange === "BINANCE_SPOT"
+  let row;
+  try {
+    row = c.exchange === "BINANCE_SPOT"
       ? await queryBinanceSpotOrder(keys, p.symbol, t.id)
       : (await queryLiveOrder(keys, p.symbol, t.id)).data;
+  } catch (error) {
+    if (c.exchange === "BINANCE_USDM" && state && error instanceof BinanceLiveError && error.status === 400 && error.code === -2013) {
+      const confirmed = await confirmMissingDeskEntry({ ticket: t, hasPosition: !!state.leg, hasProtection: !!state.protectionTicket, now: Date.now(), inspect: async () => {
+        const params = { symbol: p.symbol, startTime: t.sent - 60_000, endTime: Date.now(), limit: 1000 };
+        const orders = await signedLiveRequest<unknown[]>(keys, "GET", "/fapi/v1/allOrders", params);
+        const trades = await signedLiveRequest<unknown[]>(keys, "GET", "/fapi/v1/userTrades", params);
+        const positions = await signedLiveRequest<{ positionAmt: string }[]>(keys, "GET", "/fapi/v3/positionRisk", { symbol: p.symbol });
+        check(Array.isArray(orders.data) && orders.data.length < 1000 && Array.isArray(trades.data) && trades.data.length < 1000 && Array.isArray(positions.data), "缺单核对资料不完整，继续保留预留");
+        return { orders: orders.data, trades: trades.data, quantities: positions.data.map(x => Number(x.positionAmt)) };
+      } });
+      if (confirmed) return { status: "REJECTED", filled: 0, price: 0, id: null };
+    }
+    throw error;
+  }
+  delete t.absenceEvidence;
   check(
     row.clientOrderId === t.id &&
       row.symbol === p.symbol &&

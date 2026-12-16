@@ -1,6 +1,7 @@
 import { verificationQuantity } from "./binance-verification.ts";
 import { env } from "cloudflare:workers";
 import { createHmac } from "node:crypto";
+import { createFundingQueryCache } from "./funding-query-cache";
 import {loadBinanceAccountWallet} from "./binance-account-wallet";
 import {
   normalizeLiveAccountPositionSnapshots,
@@ -1287,11 +1288,15 @@ function pruneOrderTradeCache(now: number) {
   }
 }
 
+type FundingIncomeRow = { symbol: string; incomeType: string; income: string; asset: string; time: number; tranId?: string | number };
+const sharedFundingQuery = createFundingQueryCache<FundingIncomeRow>();
+
 export async function getBinanceLiveFundingIncome(
   credentials: { apiKey: string; secretKey: string },
   symbol: string,
   startTime: number,
   endTime: number,
+  onObservedAt?: (at: number) => void,
 ) {
   const normalizedSymbol = symbol.trim().toUpperCase();
   if (
@@ -1301,22 +1306,14 @@ export async function getBinanceLiveFundingIncome(
     startTime <= 0 ||
     endTime < startTime
   ) throw new BinanceLiveError("Binance 资金费查询参数无效", 400);
-  const result = await signedLiveRequest<Array<{
-    symbol: string;
-    incomeType: string;
-    income: string;
-    asset: string;
-    time: number;
-    tranId?: string | number;
-  }>>(credentials, "GET", "/fapi/v1/income", {
-    symbol: normalizedSymbol,
-    incomeType: "FUNDING_FEE",
-    startTime,
-    endTime,
-    limit: 1000,
-  });
-  if(result.data.length>=1000)throw new BinanceLiveError("资金费记录达到查询上限，不能标记为完整费用",409);
-  return result.data.map((row) => ({
+  const rows = await sharedFundingQuery({ accountKey: credentials.apiKey, symbol: normalizedSymbol, start: startTime, end: endTime, now: Date.now(), onObservedAt, query: async (from, until, symbol) => {
+    const result = await signedLiveRequest<FundingIncomeRow[]>(credentials, "GET", "/fapi/v1/income", {
+      ...(symbol ? { symbol } : {}), incomeType: "FUNDING_FEE", startTime: from, endTime: until, limit: 1000,
+    });
+    if (!Array.isArray(result.data) || result.data.length >= 1000) throw new BinanceLiveError("资金费记录达到查询上限或格式无效，不能标记为完整费用",409);
+    return result.data;
+  } });
+  return rows.map((row) => ({
     symbol: row.symbol,
     incomeType: row.incomeType,
     income: Number(row.income),
@@ -1338,6 +1335,7 @@ export async function getBinanceLiveFundingIncomeRange(
   symbol: string,
   startTime: number,
   endTime: number,
+  onObservedAt?: (at: number) => void,
 ) {
   // Binance retains income history for only the latest three calendar months.
   // Refuse to label an older position exact instead of silently truncating it.
@@ -1354,6 +1352,7 @@ export async function getBinanceLiveFundingIncomeRange(
     symbol,
     startTime,
     endTime,
+    onObservedAt,
   );
   const seen = new Set<string>();
   return rows.filter((row) => {
@@ -1508,6 +1507,7 @@ export async function submitLiveEntryOrder(
     positionMode?: "ONE_WAY" | "HEDGE" | null;
     requireExactLeverage?: boolean;
   },
+  beforeOrderRequest?: () => void,
 ) {
   const startedAt = Date.now();
   const positionModeStartedAt = Date.now();
@@ -1663,6 +1663,7 @@ export async function submitLiveEntryOrder(
     );
   }
   const orderStartedAt = Date.now();
+  beforeOrderRequest?.();
   const result = await signedLiveRequest<{
     orderId: string;
     clientOrderId: string;

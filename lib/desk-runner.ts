@@ -8,6 +8,7 @@ import { check, nextTicket, settle, completeFlatPosition, type Plan, type State 
 import { deskRule } from "./desk-market";
 import { protectPartialPosition, terminalOrder } from "./desk-partial-protection";
 import {assertStrategyEntry,strategyEntryAllowed} from "./strategy-live-dispatch-guard";
+import { DeskEntryNotSubmittedError } from "./desk-missing-order";
 import {
   manageNative,
   prepareExecution,
@@ -149,6 +150,8 @@ export async function save(
 }
 
 export function safeMessage(e: unknown) {
+  if (e instanceof DeskEntryNotSubmittedError) return `${e.message}${e.code === undefined ? "" : `，错误码 ${e.code}`}`;
+  if (e instanceof Error && "code" in e && typeof e.code === "number") return `交易所请求失败，错误码 ${e.code}`;
   const message = e instanceof Error ? e.message : "";
   if (message.includes("POSITION_MANAGEMENT_OWNER_CONFLICT")) return "该账户合约已有其他仓位管理执行权，请先核对归属";
   return /^[\u4e00-\u9fa5A-Za-z0-9 ，、。%–，；或：/]+$/.test(message) &&
@@ -185,7 +188,7 @@ async function run(row: Row) {
       const protect = (rule: Awaited<ReturnType<typeof deskRule>>) => protectPartialPosition({
         plan: p, state: s, rule,
         persist: () => save(row, s, 1500),
-        lookup: (ticket) => lookup(c, p, ticket),
+        lookup: (ticket) => lookup(c, p, ticket, s),
         prepare: async (ticket) => {
           await authorize(row.owner, p, row.credential_iv, true, true);
           const peer = p.venue === "KRAKEN_FUTURES" ? await peerPlan(row.owner, p, row.id) : undefined;
@@ -194,7 +197,7 @@ async function run(row: Row) {
         },
       });
       let result: Awaited<ReturnType<typeof lookup>>;
-      try { result = await lookup(c, p, t); }
+      try { result = await lookup(c, p, t, s); t.reconciliationFailures = 0; }
       catch (error) {
         // Failure to query the unfilled remainder cannot suspend protection
         // of an already confirmed quantity.
@@ -301,6 +304,11 @@ async function run(row: Row) {
       }
     }
   } catch (e) {
+    if (e instanceof DeskEntryNotSubmittedError && s.ticket && !s.ticket.close && !s.leg && !s.protectionTicket) {
+      s.ticket.submissionFailureCode = e.code;
+      const rule = await deskRule(p.venue, p.symbol).catch(() => null);
+      if (rule) settle(p, s, rule, 0, 0, "REJECTED");
+    }
     if (s.native && !s.native.orders.some((o) => o.sent)) delete s.native;
     if (s.native && s.forceClose && !s.ticket && s.leg) delete s.forceClose;
     delete s.addition;
@@ -308,6 +316,7 @@ async function run(row: Row) {
       ? "待核对，禁止重发 · " + safeMessage(e)
       : safeMessage(e);
     if (!s.ticket && !s.leg) s.paused = true;
+    if (s.ticket && !s.leg && !s.protectionTicket) s.ticket.reconciliationFailures = Math.min(4, (s.ticket.reconciliationFailures ?? 0) + 1);
   }
   await save(
     row,
@@ -319,7 +328,7 @@ async function run(row: Row) {
           ? 15000
           : 1000
       : s.error
-        ? 5000
+        ? s.ticket && !s.leg && !s.protectionTicket ? Math.min(30_000, 5000 * 2 ** (s.ticket.reconciliationFailures ?? 0)) : 5000
         : 1500,
   );
 }
