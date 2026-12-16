@@ -436,7 +436,14 @@ GZIP=-1 tar -chzf - -C "$root" current -C "$snapshot" data
             raise RuntimeError("当前版本备份缺少生产源码")
         if not any(name.startswith("data/") and name.endswith(".sqlite") for name in names):
             raise RuntimeError("当前版本备份缺少一致性数据库快照")
-        if any(name.endswith(".sqlite-wal") or name.endswith(".sqlite-shm") for name in names):
+        # Historical orphan sidecars have no base database and are retained as
+        # user data. A restorable database itself must not depend on a WAL.
+        name_set = set(names)
+        if any(
+            (name.endswith(".sqlite-wal") or name.endswith(".sqlite-shm"))
+            and name[:-4] in name_set
+            for name in names
+        ):
             raise RuntimeError("当前版本备份错误包含易变 SQLite WAL/SHM")
     return hashlib.sha256(payload).hexdigest()
 
