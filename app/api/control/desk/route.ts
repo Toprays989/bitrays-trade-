@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import {assertStrategyDeskAction} from "../../../../lib/strategy-live-dispatch-guard";
 import { requirePermission, isResponse } from "../shared";
 import { deskConflict } from "../../../../lib/desk-guard";
 import { getSession } from "../../../../lib/app-auth";
@@ -127,6 +128,7 @@ export async function POST(req: Request) {
       .bind(user.email, id)
       .first<Row>();
     const current = existing ? unpack(existing) : null;
+    assertStrategyDeskAction(action,config,current?.config);
     check(
       !existing ||
         existing.revision === revision ||

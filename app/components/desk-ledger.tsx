@@ -152,7 +152,7 @@ export function DeskLedger({
         {venues[x.venue]} · {x.accountId}
       </small>
       <small>
-        {x.mode === "GRID" ? "网格 · " + x.planName : "手动"} ·{" "}
+        {x.mode === "STRATEGY" ? `策略 #${x.strategyId}` : x.mode === "GRID" ? "网格 · " + x.planName : "手动"} ·{" "}
         {x.plan.slice(0, 8)}
       </small>
     </>
@@ -162,7 +162,7 @@ export function DeskLedger({
       <div className="panel-head">
         <div>
           <h2>
-            手动与网格 ·{" "}
+            人工 / 网格 / 策略 ·{" "}
             {book ? "持仓分配" : profit ? "已实现毛盈亏" : "订单记录"}
           </h2>
           <p>
@@ -193,6 +193,7 @@ export function DeskLedger({
           <option value="ALL">全部来源</option>
           <option value="MANUAL">手动</option>
           <option value="GRID">网格</option>
+          <option value="STRATEGY">策略</option>
         </select>
         {kind === "orders" && (
           <select

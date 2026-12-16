@@ -1,0 +1,68 @@
+import {env} from "cloudflare:workers";
+import {loadSimpleReboundMarketRows} from "./simple-rebound-market-adapter";
+import {runSimpleReboundCycle} from "./simple-rebound-runner";
+import {getBinanceLiveAccountBalance,getLiveAccountPositionSnapshots} from "./binance-usdm-live";
+import {deskRule} from "./desk-market";
+import {strategyLiveContext} from "./strategy-live-context";
+import {parseLiveStrategyPolicy,buildStrategyDeskPlan} from "./strategy-live-policy";
+import {reserveStrategyLivePlan} from "./strategy-live-admission";
+import type {StrategyBinding} from "./strategy-paper-pipeline";
+import {tradingAssert} from "./unified-trading-policy";
+
+export async function runBoundLiveStrategies(strategyId?:number){
+ const bindings=(await env.DB.prepare("SELECT b.* FROM strategy_execution_bindings b JOIN strategies s ON s.id=b.strategy_id WHERE b.environment='LIVE' AND s.strategy_type='SIMPLE_REBOUND' AND (? IS NULL OR b.strategy_id=?) ORDER BY coalesce(b.last_seen,0),b.strategy_id LIMIT 10").bind(strategyId??null,strategyId??null).all<StrategyBinding>()).results;
+ if(!bindings.length)return null;
+ const results=[];
+ let protecting=false;
+ let entering=false;
+ // Risk snapshots continue for paused/archived bindings with owned positions.
+ let market:Awaited<ReturnType<typeof loadSimpleReboundMarketRows>>|undefined;
+ for(const binding of bindings){
+  const decisions:{symbol:string;outcome:string;reason:string}[]=[];
+  try{
+   const owned=(await env.DB.prepare("SELECT d.* FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.strategy_id=? AND (d.active=1 OR json_extract(d.state,'$.leg') IS NOT NULL OR json_extract(d.state,'$.ticket') IS NOT NULL)").bind(binding.strategy_id).all<{id:string;config:string;state:string}>()).results;
+   const archived=await env.DB.prepare("SELECT id FROM strategies WHERE id=? AND status NOT IN ('READY','PAUSED','RUNNING')").bind(binding.strategy_id).first();
+   protecting||=owned.length>0;
+   if((!binding.enabled||archived)&&!owned.length) {
+    const result={environment:"LIVE",strategyId:binding.strategy_id,paused:true};
+    await env.DB.prepare("UPDATE strategy_execution_bindings SET last_seen=?,last_result_json=? WHERE strategy_id=? AND revision=?").bind(Date.now(),JSON.stringify(result),binding.strategy_id,binding.revision).run();
+    results.push(result);continue;
+   }
+   entering||=!!binding.enabled&&!archived;
+   const context=await strategyLiveContext(binding.owner_email,binding.account_id,!!binding.enabled&&!archived);
+   const now=Date.now(),prior=await env.DB.prepare("SELECT seen FROM strategy_live_account_snapshots WHERE owner_email=? AND account_id=?").bind(binding.owner_email,binding.account_id).first<{seen:number}>();
+   if(!prior||now-prior.seen>10000){
+    const book=await getLiveAccountPositionSnapshots(context.keys),observedAt=Date.now();
+    const wallet=await getBinanceLiveAccountBalance(context.keys);
+    tradingAssert(wallet.canTrade&&Number.isFinite(wallet.totalMarginBalance)&&wallet.totalMarginBalance>0&&Number.isFinite(wallet.availableBalance),"账户权益或可用余额不可用");
+    const day=new Date(now).toISOString().slice(0,10);
+    await env.DB.prepare(`INSERT INTO strategy_live_account_snapshots(owner_email,account_id,day_key,opening_equity,peak_equity,equity,available,position_count,seen,position_keys_json) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_email,account_id) DO UPDATE SET opening_equity=CASE WHEN day_key=excluded.day_key THEN opening_equity ELSE excluded.equity END,peak_equity=CASE WHEN day_key=excluded.day_key THEN MAX(peak_equity,excluded.equity) ELSE excluded.equity END,day_key=excluded.day_key,equity=excluded.equity,available=excluded.available,position_count=excluded.position_count,seen=excluded.seen,position_keys_json=excluded.position_keys_json WHERE strategy_live_account_snapshots.seen<=excluded.seen`).bind(binding.owner_email,binding.account_id,day,wallet.totalMarginBalance,wallet.totalMarginBalance,wallet.totalMarginBalance,wallet.availableBalance,book.positions.length,observedAt,JSON.stringify(book.positions.map(p=>`${p.symbol}:${p.positionSide}`))).run();
+   }
+   if(!binding.enabled||archived){decisions.push({symbol:"*",outcome:"PAUSED",reason:"停止新增风险，已有 DESK 仓位继续保护"});}
+   else{
+    const heartbeat=await env.DB.prepare("SELECT seen FROM desk_heartbeat WHERE id=1").first<{seen:number}>();
+    tradingAssert(heartbeat&&Date.now()-heartbeat.seen<20000,"实盘仓位执行器离线，禁止新增风险");
+    const policy=parseLiveStrategyPolicy(JSON.parse(binding.policy_json));
+    tradingAssert(policy.leverage<=Math.min(context.account.maxLeverage,context.credential.maxLeverage)&&policy.orderNotionalUsdt<=context.credential.maxOrderNotionalUsdt,"策略单笔金额或杠杆超出账户上限");
+    market??=await loadSimpleReboundMarketRows();
+    const slots=Array.from({length:5},(_,i)=>owned[i]?{slotId:i+1,symbol:(JSON.parse(owned[i].config)).symbol,entryPrice:(JSON.parse(owned[i].state)).leg?.price??1,openedAtMs:Date.now()}:null);
+    const signal=runSimpleReboundCycle({market:market.filter(row=>policy.allowedSymbols.includes(row.symbol)),slots,nowMs:Date.now()});
+    for(const candidate of signal.orderPlans){
+     try{
+      const source=market.find(row=>row.symbol===candidate.symbol);tradingAssert(source?.eventAtMs,"缺少缓存行情时间");
+      const rule=await deskRule("BINANCE_USDM",candidate.symbol);
+      const signalId=`LIVE-${binding.strategy_id}-V${binding.config_version}-${candidate.symbol}-${Math.floor(source.eventAtMs/60000)}`;
+      const built=buildStrategyDeskPlan({strategyId:binding.strategy_id,bindingRevision:binding.revision,configVersion:binding.config_version,signalId,accountId:binding.account_id,credentialId:context.credential.id,policy,rule,signalAt:source.eventAtMs});
+      const admitted=await reserveStrategyLivePlan(env.DB,{owner:binding.owner_email,accountId:binding.account_id,credentialIv:context.credential.apiKeyIv,signalId,strategyId:binding.strategy_id,configVersion:binding.config_version,bindingRevision:binding.revision,policy,...built,maxAccountPositions:context.account.maxOpenPositions,reservePercent:context.account.reservePercent,equityLimit:context.account.equityLimit,maxSymbolMarginPercent:context.account.maxSymbolMarginPercent,dailyLossLimitPercent:context.account.dailyLossLimitPercent});
+      decisions.push({symbol:candidate.symbol,outcome:admitted.replayed?"DUPLICATE":"QUEUED",reason:`DESK #${admitted.id} 已预留预算，等待实盘执行与成交对账`});
+     }catch(error){decisions.push({symbol:candidate.symbol,outcome:"BLOCKED",reason:error instanceof Error?error.message:"准入失败"});}
+    }
+    if(!signal.orderPlans.length)decisions.push({symbol:"*",outcome:"WAIT",reason:owned.length>=policy.maxPositions?"策略仓位及在途订单席位已满":"允许品种暂无新信号"});
+   }
+  }catch(error){decisions.push({symbol:"*",outcome:"BLOCKED",reason:error instanceof Error?error.message:"实盘策略检查失败"});}
+  const result={environment:"LIVE",strategyId:binding.strategy_id,decisions};
+  await env.DB.prepare("UPDATE strategy_execution_bindings SET last_seen=?,last_result_json=? WHERE strategy_id=? AND revision=?").bind(Date.now(),JSON.stringify(result),binding.strategy_id,binding.revision).run();
+  results.push(result);
+ }
+ return {environment:"LIVE",readOnly:!protecting&&!entering,results};
+}

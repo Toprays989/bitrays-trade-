@@ -3,17 +3,34 @@ import { isResponse,requirePermission } from "../shared";
 import { parseStrategyRiskPolicy } from "../../../../lib/strategy-paper-pipeline";
 import { tradingAssert,validateExecutionBinding } from "../../../../lib/unified-trading-policy";
 import { saveStrategyBinding } from "../../../../lib/strategy-execution-binding";
+import {getDb} from "../../../../db";
+import {tradingAccounts,exchangeCredentials} from "../../../../db/schema";
+import {and,eq} from "drizzle-orm";
+import {getTradeReadiness} from "../../../../lib/trade-readiness";
+import {liveTradingAllowedByServer} from "../../../../lib/live-trading-control";
+import {isSecureCredentialRequest} from "../../../../lib/credential-vault";
+import {parseLiveStrategyPolicy,liveStrategyConfirmation} from "../../../../lib/strategy-live-policy";
+import {strategyLiveContext} from "../../../../lib/strategy-live-context";
 export const dynamic="force-dynamic";
 
 export async function GET(request:Request){
   const user=await requirePermission(request,"trade:dashboard:view");if(isResponse(user))return user;
-  const [strategies,bindings,accounts,exits]=await Promise.all([
-    env.DB.prepare("SELECT id,name,strategy_type,published_version FROM strategies WHERE owner_email=? AND strategy_type='SIMPLE_REBOUND' AND status<>'ARCHIVED'").bind(user.email).all(),
+  const [strategies,bindings,accounts,exits,liveRows,serverAllowed,jobs]=await Promise.all([
+    env.DB.prepare("SELECT id,name,strategy_type,published_version,status FROM strategies WHERE owner_email=? AND strategy_type='SIMPLE_REBOUND' AND status<>'ARCHIVED'").bind(user.email).all(),
     env.DB.prepare("SELECT * FROM strategy_execution_bindings WHERE owner_email=?").bind(user.email).all(),
     env.DB.prepare("SELECT account_id,name,max_open_positions,max_entry_notional_usdt,max_gross_notional_usdt FROM paper_accounts WHERE owner_email=? AND status='ACTIVE'").bind(user.email).all(),
     env.DB.prepare("SELECT symbol,position_side,request_id,status,requested_quantity,filled_quantity,updated_at FROM unified_exit_commands WHERE json_valid(account_key) AND json_extract(account_key,'$[1]')=? AND status IN ('SUBMITTING','UNKNOWN','PARTIAL') ORDER BY updated_at DESC LIMIT 50").bind(user.email).all(),
+    getDb().select({a:tradingAccounts,c:exchangeCredentials}).from(tradingAccounts).innerJoin(exchangeCredentials,and(eq(exchangeCredentials.ownerEmail,tradingAccounts.ownerEmail),eq(exchangeCredentials.accountId,tradingAccounts.accountId))).where(and(eq(tradingAccounts.ownerEmail,user.email),eq(tradingAccounts.exchange,"BINANCE_USDM"),eq(tradingAccounts.accountType,"STRATEGY"))),
+    liveTradingAllowedByServer(),
+    env.DB.prepare("SELECT j.strategy_id,j.desk_plan_id,j.symbol,j.config_version,j.created_at,j.settlement_state,j.settlement_json,j.last_error,d.active,d.state FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.owner_email=? ORDER BY j.created_at DESC LIMIT 50").bind(user.email).all(),
   ]);
-  return Response.json({strategies:strategies.results,bindings:bindings.results,accounts:accounts.results,exits:exits.results,liveReady:false});
+  const secure=isSecureCredentialRequest(request);
+  const liveAccounts=liveRows.map(({a,c})=>{
+    const readiness=getTradeReadiness(a,c,serverAllowed);
+    const blockers=[...readiness.blockers,...(!secure?["请通过系统认可的安全连接启用实盘"]:[]),...(a.riskLocked?["账户风控锁定"]:[]),...(a.executionMode!=="LIVE"||c.environment!=="LIVE"?["账户执行环境不是 LIVE"]:[])];
+    return {account_id:a.accountId,name:a.name,liveReady:!blockers.length,blockers,maxLeverage:Math.min(a.maxLeverage,c.maxLeverage),maxOrderNotionalUsdt:c.maxOrderNotionalUsdt};
+  });
+  return Response.json({strategies:strategies.results,bindings:bindings.results,accounts:accounts.results,exits:exits.results,liveAccounts,liveReady:secure&&serverAllowed,jobs:jobs.results});
 }
 
 export async function PATCH(request:Request){
@@ -35,22 +52,36 @@ export async function PATCH(request:Request){
       return Response.json({environment:prior.environment,enabled:false,message:"已停止新增风险，现有仓位仍由后台保护；未成交策略挂单将撤销"});
     }
     tradingAssert(body.action==="SAVE"||body.action==="START","执行操作无效");
-    const account=String(body.accountId??"").trim().toUpperCase();
+    const account=body.environment==="PAPER"?String(body.accountId??"").trim().toUpperCase():String(body.accountId??"").trim();
     const environment=validateExecutionBinding(body.environment,account);
-    tradingAssert(environment==="PAPER","新统一执行链路目前只开放 PAPER 验证；LIVE 自动启动保持关闭");
-    const policy=parseStrategyRiskPolicy(body.policy);
+    const policy=environment==="LIVE"?parseLiveStrategyPolicy(body.policy):parseStrategyRiskPolicy(body.policy);
     const liveLeg=await env.DB.prepare("SELECT id FROM simple_rebound_slots WHERE strategy_id=? AND owner_email=? UNION ALL SELECT p.id FROM live_positions p JOIN strategy_execution_traces t ON t.position_id=CAST(p.id AS TEXT) AND t.owner_email=p.owner_email WHERE t.strategy_id=? AND p.owner_email=? AND p.status IN ('OPEN','EXECUTION_UNKNOWN') LIMIT 1").bind(id,user.email,id,user.email).first();
     tradingAssert(!liveLeg,"策略仍有实盘仓位或席位，必须先由原管理器完成退出，不能切换执行绑定");
-    const a=await env.DB.prepare("SELECT id FROM paper_accounts WHERE owner_email=? AND account_id=? AND status='ACTIVE'").bind(user.email,account).first();
-    tradingAssert(a,"PAPER 账户不存在或已暂停");
+    if(environment==="PAPER"){
+      const a=await env.DB.prepare("SELECT id FROM paper_accounts WHERE owner_email=? AND account_id=? AND status='ACTIVE'").bind(user.email,account).first();
+      tradingAssert(a,"PAPER 账户不存在或已暂停");
+    }else{
+      const a=await env.DB.prepare("SELECT id FROM trading_accounts WHERE owner_email=? AND account_id=? AND account_type='STRATEGY' AND exchange='BINANCE_USDM' AND execution_mode='LIVE'").bind(user.email,account).first();
+      tradingAssert(a,"Binance USDT 合约实盘子账户不存在");
+    }
     const held=await env.DB.prepare("SELECT id FROM paper_positions WHERE owner_email=? AND manager_key=? AND status='OPEN' UNION ALL SELECT id FROM paper_orders WHERE owner_email=? AND manager_key=? AND status='NEW' LIMIT 1").bind(user.email,`STRATEGY:${id}`,user.email,`STRATEGY:${id}`).first();
     if(held&&prior)tradingAssert(prior.account_id===account&&prior.environment===environment&&prior.config_version===strategy.published_version&&prior.policy_json===JSON.stringify(policy),"仍有仓位或挂单，必须沿用已冻结的账户、版本和保护参数");
     if(body.action==="START"){
       const trader=await requirePermission(request,"trade:manual:create");if(isResponse(trader))return trader;
-      const heartbeat=await env.DB.prepare("SELECT seen,errors FROM paper_runner_heartbeat WHERE id=1").first<{seen:number;errors:number}>();
-      tradingAssert(heartbeat&&now-heartbeat.seen<20000&&!heartbeat.errors,"后台仓位保护未就绪，不能启动策略");
+      if(environment==="LIVE"){
+        tradingAssert(["READY","PAUSED","RUNNING"].includes(strategy.status)&&strategy.published_version>0,"请先发布策略配置，草稿、退出中或异常策略不能实盘启动");
+        for(const permission of ["trade:live_order:create","trade:automation:run","trade:position:close"] as const){const allowed=await requirePermission(request,permission);if(isResponse(allowed))return allowed;}
+        tradingAssert(isSecureCredentialRequest(request),"请通过系统认可的安全连接启用实盘");
+        tradingAssert(body.confirmation===liveStrategyConfirmation(account,id,strategy.published_version),"实盘确认口令不匹配，请核对账户、策略和发布版本");
+        const context=await strategyLiveContext(user.email,account,true),p=parseLiveStrategyPolicy(policy);
+        tradingAssert(p.leverage<=Math.min(context.account.maxLeverage,context.credential.maxLeverage)&&p.orderNotionalUsdt<=context.credential.maxOrderNotionalUsdt,"策略杠杆或单笔名义金额超过账户上限");
+        const h=await env.DB.prepare("SELECT seen FROM desk_heartbeat WHERE id=1").first<{seen:number}>();tradingAssert(h&&now-h.seen<20000,"实盘执行器离线，不能启动策略");
+      }else{
+        const heartbeat=await env.DB.prepare("SELECT seen,errors FROM paper_runner_heartbeat WHERE id=1").first<{seen:number;errors:number}>();
+        tradingAssert(heartbeat&&now-heartbeat.seen<20000&&!heartbeat.errors,"后台仓位保护未就绪，不能启动策略");
+      }
     }
-    await saveStrategyBinding(env.DB,{strategyId:id,owner:user.email,accountId:account,enabled:body.action==="START",configVersion:strategy.published_version,policy,expectedRevision:prior?.revision??-1});
+    await saveStrategyBinding(env.DB,{strategyId:id,owner:user.email,accountId:account,environment,enabled:body.action==="START",configVersion:strategy.published_version,policy,expectedRevision:prior?.revision??-1});
     return Response.json({environment,enabled:body.action==="START"});
   }catch(error){return Response.json({error:error instanceof Error?error.message:"执行配置失败"},{status:409});}
 }

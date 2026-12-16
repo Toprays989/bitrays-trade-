@@ -3,17 +3,19 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../../db/index.ts";
 import { strategies, tradingAccounts, exchangeCredentials } from "../../../../db/schema.ts";
 import { loadSimpleReboundMarketRows } from "../../../../lib/simple-rebound-market-adapter.ts";
-import { loadSimpleReboundSlots, occupyPersistedSimpleReboundSlot, releasePersistedSimpleReboundSlot } from "../../../../lib/simple-rebound-slot-store.ts";
+import { loadSimpleReboundSlots, releasePersistedSimpleReboundSlot } from "../../../../lib/simple-rebound-slot-store.ts";
 import { runSimpleReboundCycle, shouldSkipSimpleReboundMarketLoad } from "../../../../lib/simple-rebound-runner.ts";
 import { appendSimpleReboundEvents, type PersistableSimpleReboundEvent } from "../../../../lib/simple-rebound-event-store.ts";
 import { SIMPLE_REBOUND_EVENT_TYPES } from "../../../../lib/simple-rebound-events.ts";
 import { getBinanceLiveContractRule } from "../../../../lib/binance-usdm-live.ts";
 import { credentialContext, decryptCredential, liveTradingAllowedByServer } from "../../../../lib/credential-vault.ts";
 import { getTradeReadiness } from "../../../../lib/trade-readiness.ts";
-import { submitSimpleReboundLiveEntry, submitSimpleReboundLiveExit } from "../../../../lib/simple-rebound-live-execution.ts";
+import { submitSimpleReboundLiveExit } from "../../../../lib/simple-rebound-live-execution.ts";
 import { SIMPLE_REBOUND_LIVE_CONFIRMATION } from "../../../../lib/simple-rebound-live-gate.ts";
 import { SIMPLE_REBOUND_CONFIG } from "../../../../lib/simple-rebound-config.ts";
 import { runBoundPaperStrategies } from "../../../../lib/strategy-paper-runtime";
+import {runBoundLiveStrategies} from "../../../../lib/strategy-live-runtime";
+import {syncStrategyLiveSettlement} from "../../../../lib/strategy-live-settlement-runtime";
 
 function authorized(request: Request) {
   const configured = (
@@ -43,13 +45,16 @@ export async function POST(request: Request):Promise<Response> {
   }
   const requestedStrategyId = Number(body.strategyId ?? new URL(request.url).searchParams.get("strategyId") ?? 0);
   if(!Number.isSafeInteger(requestedStrategyId)||requestedStrategyId<0)return Response.json({error:"strategyId 无效"},{status:400});
+  if(!requestedStrategyId)await syncStrategyLiveSettlement();
+  const boundLive=await runBoundLiveStrategies(requestedStrategyId||undefined);
+  if(boundLive&&requestedStrategyId)return Response.json(boundLive);
   const paper=await runBoundPaperStrategies(requestedStrategyId||undefined);
   if(paper&&requestedStrategyId)return Response.json(paper);
   if(!requestedStrategyId){
     // Existing unbound LIVE legs must keep draining even while other strategies
     // use PAPER. A PAPER binding must never hide the legacy exit worker.
     const legacy=(await env.DB.prepare("SELECT sl.strategy_id FROM simple_rebound_slots sl JOIN strategies s ON s.id=sl.strategy_id WHERE s.strategy_type='SIMPLE_REBOUND' AND NOT EXISTS(SELECT 1 FROM strategy_execution_bindings b WHERE b.strategy_id=s.id AND b.environment='PAPER') GROUP BY sl.strategy_id ORDER BY MIN(sl.updated_at),sl.strategy_id LIMIT 1").all<{strategy_id:number}>()).results;
-    if(paper||legacy.length){
+    if(paper||boundLive||legacy.length){
       const legacyResults=[];
       for(const item of legacy){
         await env.DB.prepare("UPDATE simple_rebound_slots SET updated_at=? WHERE strategy_id=?").bind(Date.now(),item.strategy_id).run();
@@ -57,8 +62,9 @@ export async function POST(request: Request):Promise<Response> {
         const response=await POST(child);
         legacyResults.push({strategyId:item.strategy_id,status:response.status,result:await response.json()});
       }
-      return Response.json({...paper,readOnly:paper?.readOnly!==false&&!legacy.length,legacyResults});
+      return Response.json({...paper,readOnly:paper?.readOnly!==false&&boundLive?.readOnly!==false&&!legacy.length,live:boundLive,legacyResults});
     }
+    return Response.json({readOnly:true,reason:"NO_ACTIVE_BOUND_STRATEGIES",execution:{enabled:false}});
   }
   const candidates = requestedStrategyId > 0
     ? await getDb().select({
@@ -118,7 +124,6 @@ export async function POST(request: Request):Promise<Response> {
     });
   }
   const live = strategy.status === "RUNNING" || slots.some(Boolean);
-  const liveBinding=live?await env.DB.prepare("SELECT strategy_id FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='LIVE' AND enabled=1").bind(strategyId,strategy.ownerEmail,strategy.accountId).first():null;
   let execution: Record<string, unknown> = { enabled: live, attempted: 0, filled: 0, exited: 0, errors: [] };
   if (live && (result.orderPlans.length || result.exits.length)) {
     const [account] = await getDb().select().from(tradingAccounts).where(and(eq(tradingAccounts.ownerEmail, strategy.ownerEmail), eq(tradingAccounts.accountId, strategy.accountId))).limit(1);
@@ -137,33 +142,9 @@ export async function POST(request: Request):Promise<Response> {
         decryptCredential(credential.secretKeyCiphertext, credential.secretKeyIv, credentialContext(strategy.ownerEmail, account.accountId, "secret-key")),
       ]);
       const errors: string[] = [];
-      let attempted = 0;
-      let filled = 0;
+      const attempted = 0;
+      const filled = 0;
       let exited = 0;
-      for (const plan of liveBinding?result.orderPlans:[]) {
-        attempted += 1;
-        try {
-          const { contract } = await getBinanceLiveContractRule(plan.symbol);
-          const submitted = await submitSimpleReboundLiveEntry({
-            confirmation: SIMPLE_REBOUND_LIVE_CONFIRMATION,
-            credentials: { apiKey, secretKey },
-            plan,
-            account: { accountId: account.accountId, credentialId: credential.id, ownerEmail: strategy.ownerEmail },
-            contractRule: { minOrderQty: contract.minOrderQty, quantityStep: contract.quantityStep, minNotionalUsdt: contract.minNotionalUsdt },
-          });
-          const status = String(submitted.result.data.status ?? "").toUpperCase();
-          const didFill = status === "FILLED" || Number(submitted.result.data.executedQty ?? 0) > 0;
-          if (didFill) {
-            await occupyPersistedSimpleReboundSlot({ strategyId, slotId: plan.slotId, ownerEmail: strategy.ownerEmail, accountId: account.accountId, symbol: plan.symbol, entryPrice: Number(submitted.result.data.avgPrice) || plan.referencePrice, openedAtMs: nowMs, traceId: plan.clientOrderId });
-            filled += 1;
-          }
-          await appendSimpleReboundEvents({ strategyId, traceId: plan.clientOrderId, events: [{ eventType: SIMPLE_REBOUND_EVENT_TYPES.ORDER, stage: "ORDER", outcome: didFill ? "PASSED" : "PENDING", symbol: plan.symbol, eventAt: nowMs, message: didFill ? "SIMPLE_REBOUND 入场成交，已交给持仓管理" : `入场已提交，交易所状态 ${status || "UNKNOWN"}`, detail: { clientOrderId: plan.clientOrderId, exchangeStatus: status, exchangeOrderId: submitted.result.data.orderId ?? null } }] });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          errors.push(`${plan.symbol}: ${message}`);
-          await appendSimpleReboundEvents({ strategyId, traceId: plan.clientOrderId, events: [{ eventType: SIMPLE_REBOUND_EVENT_TYPES.ORDER, stage: "ORDER", outcome: "ERROR", symbol: plan.symbol, eventAt: nowMs, message: "SIMPLE_REBOUND 入场执行失败，等待对账", detail: { error: message } }] }).catch(() => undefined);
-        }
-      }
       for (const exit of result.exits) {
         try {
           const slot = slots[exit.slotId - 1];

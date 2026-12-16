@@ -32,7 +32,8 @@ export function deskLedger(job: Job, now: number) {
     symbol: p.symbol,
     venue: p.venue,
     planName: p.name,
-    mode: p.mode,
+    mode: p.strategy?"STRATEGY" as const:p.mode,
+    strategyId:p.strategy?.id,
     plan: job.id,
   };
   const orders = events.map((e) => {

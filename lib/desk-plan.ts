@@ -21,6 +21,7 @@ export type Rule = {
   time: number;
 };
 export type Plan = {
+  strategy?:{id:number;bindingRevision:number;configVersion:number;signalId:string;expiresAt:number;holdMs:number;deskPlanId?:string};
   mode: "MANUAL" | "GRID";
   venue: AccountExchange;
   accountId: string;
@@ -78,6 +79,8 @@ export type Leg = {
   trailing: boolean;
 };
 export type State = {
+  strategyOpenedAt?:number;
+  forceCloseReason?:"ACCOUNT_DRAWDOWN";
   native?: {
     orders: GuardOrder[];
     expires: number;
@@ -354,9 +357,11 @@ export function nextTicket(
     const profit = rounded(positionRoePercent(l.price, r.price, p.leverage, l.side));
     const tp = targets(p);
     const last = l.taken >= tp.length - 1;
+    const strategyExit=!!p.strategy&&(r.price<l.price||now-(s.strategyOpenedAt??s.lastAt??now)>=p.strategy.holdMs);
     const stop =
       s.forceClose ||
       l.stopStarted ||
+      strategyExit ||
       profit <= p.stop ||
       (l.trailing && profit <= p.floor);
     const addition = s.addition;
@@ -384,7 +389,7 @@ export function nextTicket(
       side: l.side,
       close: true,
       size: stop ? l.left : (l.takeRemaining ?? (all ? l.left : part)),
-      key: stop ? "STOP" : "TP",
+      key: strategyExit ? "STRATEGY_EXIT" : stop ? "STOP" : "TP",
       sent: now,
     };
   }
@@ -456,7 +461,11 @@ export function settle(
       exchangeId: t.exchangeId,
       basis: t.basis,
       purpose: t.close
-        ? s.forceClose
+        ? s.forceCloseReason==="ACCOUNT_DRAWDOWN"
+          ? "账户回撤退出"
+          : t.key==="STRATEGY_EXIT"
+          ? "策略退出"
+          : s.forceClose
           ? "手动平仓"
           : t.key === "TP"
             ? "止盈"
@@ -490,6 +499,7 @@ export function settle(
     s.lastAt = Math.max(Date.now(), (s.lastAt ?? 0) + 1);
     s.last = price;
   } else if (filled > 0 && !t.close) {
+    if(p.strategy)s.strategyOpenedAt??=t.sent;
     s.leg = {
       side: t.side,
       price,
@@ -513,7 +523,7 @@ export function settle(
     s.leg.left = rounded(s.leg.left - filled);
     // A terminal cancel can still contain fills. Never replay a whole tranche.
     const outstanding = rounded(t.size - cumulativeFilled);
-    if (t.key === "STOP" && s.leg.left > 1e-10) {
+    if ((t.key === "STOP"||t.key==="STRATEGY_EXIT") && s.leg.left > 1e-10) {
       s.leg.stopStarted = true;
     } else if (terminal &&
       t.key === "TP" &&
@@ -531,6 +541,7 @@ export function settle(
     if (s.leg.left <= 1e-10) {
       delete s.leg;
       delete s.forceClose;
+      delete s.forceCloseReason;
       delete s.previous;
       if (!s.protectionTicket) completeFlatPosition(p, s, r);
     }

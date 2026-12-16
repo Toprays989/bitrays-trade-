@@ -7,6 +7,7 @@ import { liveTradingAllowedByServer } from "./live-trading-control";
 import { check, nextTicket, settle, completeFlatPosition, type Plan, type State } from "./desk-plan";
 import { deskRule } from "./desk-market";
 import { protectPartialPosition, terminalOrder } from "./desk-partial-protection";
+import {assertStrategyEntry,strategyEntryAllowed} from "./strategy-live-dispatch-guard";
 import {
   manageNative,
   prepareExecution,
@@ -90,6 +91,7 @@ export async function authorize(
     "账户未启用、未校验或服务器实盘已关闭",
   );
   if (!exit) {
+    if(p.strategy){check(rights.includes("trade:automation:run"),"未授权策略自动交易");await assertStrategyEntry(env.DB,owner,p);}
     check(
       !row.a.riskLocked &&
         p.leverage <= Math.min(row.a.maxLeverage, row.c.maxLeverage),
@@ -169,6 +171,11 @@ async function run(row: Row) {
   try {
     const c = await authorize(row.owner, p, row.credential_iv, false);
     delete s.error;
+    if(p.strategy){
+      if(s.ticket&&!s.ticket.close&&!(await strategyEntryAllowed(db,row.owner,p)))s.ticket.cancel=true;
+      const risk=await db.prepare("SELECT a.equity,a.opening_equity,a.peak_equity,a.seen,t.daily_loss_limit_percent FROM strategy_live_account_snapshots a JOIN trading_accounts t ON t.owner_email=a.owner_email AND t.account_id=a.account_id WHERE a.owner_email=? AND a.account_id=?").bind(row.owner,p.accountId).first<{equity:number;opening_equity:number;peak_equity:number;seen:number;daily_loss_limit_percent:number}>();
+      if(s.leg&&risk&&Date.now()-risk.seen<30000&&(Math.max(risk.opening_equity,risk.peak_equity)-risk.equity)/Math.max(risk.opening_equity,risk.peak_equity)*100>=risk.daily_loss_limit_percent){s.forceClose=true;s.forceCloseReason="ACCOUNT_DRAWDOWN";}
+    }
     if (s.ticket) {
       const t = s.ticket;
       const protect = (rule: Awaited<ReturnType<typeof deskRule>>) => protectPartialPosition({

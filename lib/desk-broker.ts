@@ -1,4 +1,6 @@
 import type { exchangeCredentials } from "../db/schema";
+import {env} from "cloudflare:workers";
+import {assertStrategyWalletBudget} from "./strategy-live-wallet-budget";
 import { assertPositionManager } from "./position-management-owner";
 import { credentialContext, decryptCredential } from "./credential-vault";
 import { krakenAccountKeys } from "./kraken-account";
@@ -204,6 +206,7 @@ export async function prepareExecution(
         ).data.orderId,
       );
   const wallet = await getBinanceLiveAccountBalance(keys);
+  if(p.strategy)await assertStrategyWalletBudget(env.DB,c.ownerEmail,p,wallet.availableBalance,book.positions.map(x=>`${x.symbol}:${x.positionSide}`),wallet.totalMarginBalance);
   check(wallet.availableBalance > (value * 1.01) / p.leverage, "保证金不足");
   return async () => {
     try {

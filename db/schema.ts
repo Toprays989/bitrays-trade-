@@ -181,6 +181,25 @@ export const unifiedExitCommands = sqliteTable("unified_exit_commands",{
   uniqueIndex("unified_exit_one_writer").on(table.accountKey,table.symbol,table.positionSide).where(sql`${table.status} IN ('SUBMITTING','UNKNOWN','PARTIAL')`),
 ]);
 
+export const strategyLiveJobs = sqliteTable("strategy_live_jobs",{
+ signalId:text("signal_id").primaryKey(),strategyId:integer("strategy_id").notNull().references(()=>strategies.id),
+ ownerEmail:text("owner_email").notNull(),accountId:text("account_id").notNull(),symbol:text("symbol").notNull(),
+ configVersion:integer("config_version").notNull(),deskPlanId:text("desk_plan_id").notNull().unique(),
+ policyJson:text("policy_json").notNull(),createdAt:integer("created_at").notNull(),
+ settlementState:text("settlement_state").notNull().default("PENDING"),settlementJson:text("settlement_json"),
+ nextSync:integer("next_sync").notNull().default(0),syncToken:text("sync_token"),lastError:text("last_error"),syncFailures:integer("sync_failures").notNull().default(0),
+},t=>[index("strategy_live_jobs_account").on(t.ownerEmail,t.accountId,t.createdAt),index("strategy_live_jobs_strategy").on(t.strategyId,t.createdAt)]);
+
+export const strategyLiveAccountSnapshots = sqliteTable("strategy_live_account_snapshots",{
+ ownerEmail:text("owner_email").notNull(),accountId:text("account_id").notNull(),dayKey:text("day_key").notNull(),
+ openingEquity:real("opening_equity").notNull(),peakEquity:real("peak_equity").notNull(),equity:real("equity").notNull(),
+ available:real("available").notNull(),positionCount:integer("position_count").notNull(),seen:integer("seen").notNull(),positionKeysJson:text("position_keys_json").notNull().default("[]"),
+},t=>[primaryKey({columns:[t.ownerEmail,t.accountId]})]);
+
+export const strategyLiveFundingClaims = sqliteTable("strategy_live_funding_claims",{
+ ownerEmail:text("owner_email").notNull(),accountId:text("account_id").notNull(),transactionId:text("transaction_id").notNull(),deskPlanId:text("desk_plan_id").notNull(),
+},t=>[primaryKey({columns:[t.ownerEmail,t.accountId,t.transactionId]})]);
+
 export const simpleReboundSlots = sqliteTable(
   "simple_rebound_slots",
   {

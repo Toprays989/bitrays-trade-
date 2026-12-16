@@ -6,7 +6,8 @@ export function databaseAdapter(sql){
 export function tradingFixture(){
  const sql=new DatabaseSync(':memory:');
  sql.exec("PRAGMA foreign_keys=ON; CREATE TABLE strategies(id INTEGER PRIMARY KEY,owner_email TEXT,strategy_type TEXT,published_version INTEGER,status TEXT)");
- for(const f of ['0087_paper_trading_core.sql','0088_paper_protection_plans.sql','0096_paper_execution_ledger.sql','0097_unified_trading_pipeline.sql'])sql.exec(readFileSync('drizzle/'+f,'utf8'));
+ sql.exec("CREATE TABLE live_positions(id INTEGER PRIMARY KEY,owner_email TEXT,account_id TEXT,symbol TEXT,status TEXT,source_event_id INTEGER,quantity REAL,entry_price REAL,leverage REAL,position_side TEXT); CREATE TABLE live_order_events(id INTEGER PRIMARY KEY,owner_email TEXT,account_id TEXT,symbol TEXT,status TEXT,test_only INTEGER,estimated_notional REAL); CREATE TABLE manual_entry_grid_plans(id INTEGER PRIMARY KEY,owner_email TEXT,account_id TEXT,symbol TEXT,status TEXT)");
+ for(const f of ['0087_paper_trading_core.sql','0088_paper_protection_plans.sql','0091_desk_plans.sql','0092_kraken_allocations.sql','0093_position_management_ownership.sql','0096_paper_execution_ledger.sql','0097_unified_trading_pipeline.sql','0098_strategy_live_desk_bridge.sql'])sql.exec(readFileSync('drizzle/'+f,'utf8'));
  sql.exec("INSERT INTO strategies VALUES(1,'owner','SIMPLE_REBOUND',1,'PAUSED'),(2,'owner','SIMPLE_REBOUND',1,'PAUSED'); INSERT INTO paper_accounts(owner_email,account_id,name,initial_balance_usdt,balance_usdt,available_balance_usdt,ledger_opening_balance_usdt,created_at,updated_at) VALUES('owner','PAPER-TEST','test',1000,1000,1000,1000,0,0)");
  const db=databaseAdapter(sql);
  const policy={maxPositions:2,orderNotionalUsdt:20,maxGrossNotionalUsdt:40,allowedSymbols:['AAAUSDT','BBBUSDT'],holdMs:180000};

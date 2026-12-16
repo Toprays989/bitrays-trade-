@@ -104,7 +104,7 @@ export function OperationsSummary({
               )}
               {deskAllowed && deskActivity && (
                 <div className="operations-desk">
-                  <strong>手动与网格</strong>
+                  <strong>人工 / 网格 / 策略</strong>
                   {activity ? (
                     <>
                       <div className="operations-pair">
