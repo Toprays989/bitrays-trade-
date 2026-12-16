@@ -58,7 +58,7 @@ services:
     entrypoint: ["node", "/app/deploy/binance-proxy.mjs"]
     environment:
       PORT: 3100
-      NQ_BINANCE_REST_WEIGHT_LIMIT: "800"
+      NQ_BINANCE_REST_WEIGHT_LIMIT: "1290"
       NQ_BINANCE_OBSERVATION_WEIGHT_LIMIT: "500"
       NQ_BINANCE_GLOBAL_IP_WEIGHT_LIMIT: "2200"
     healthcheck:
