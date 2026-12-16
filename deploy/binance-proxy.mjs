@@ -775,6 +775,7 @@ async function fetchPayload(environment, path, method, headers, pathname, search
       })),
     };
   }
+  const upstreamDispatchedAt = Date.now();
   let upstream = await fetch(`${TARGETS[environment]}${path}`, {
     method,
     headers,
@@ -798,6 +799,9 @@ async function fetchPayload(environment, path, method, headers, pathname, search
   const outgoingHeaders = {
     "content-type": upstream.headers.get("content-type") || "application/json",
     "cache-control": "no-store",
+    ...(environment === "live" && method === "POST" && pathname === "/fapi/v1/order"
+      ? { "x-nq-order-dispatched-at": String(upstreamDispatchedAt) }
+      : {}),
   };
   for (const name of ["x-mbx-used-weight-1m", "x-mbx-order-count-10s", "x-mbx-order-count-1m", "retry-after"]) {
     const value = upstream.headers.get(name);

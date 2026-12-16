@@ -8,6 +8,7 @@ import * as plans from '../lib/desk-plan.ts';
 import * as dispatch from '../lib/strategy-live-dispatch-guard.ts';
 import * as partial from '../lib/desk-partial-protection.ts';
 import * as missing from '../lib/desk-missing-order.ts';
+import * as executionTiming from '../lib/desk-execution-timing.ts';
 import {buildStrategyDeskPlan,parseLiveStrategyPolicy} from '../lib/strategy-live-policy.ts';
 import {reserveStrategyLivePlan} from '../lib/strategy-live-admission.ts';
 import {assertStrategyWalletBudget} from '../lib/strategy-live-wallet-budget.ts';
@@ -41,6 +42,7 @@ async function fixture({available=20,unknown=false,permission=true,preparationFa
   './control-access-policy':{resolveStoredAccess:()=>({permissions:rights})},'./live-trading-control':{liveTradingAllowedByServer:async()=>true},
   './desk-plan':plans,'./desk-market':{deskRule:async()=>({...rule,time:Date.now()})},'./desk-partial-protection':partial,'./strategy-live-dispatch-guard':dispatch,'./desk-broker':broker,
   './desk-missing-order':missing,
+  './desk-execution-timing':executionTiming,
  };
  const exports={};runInNewContext(runnerJs,{exports,require(id){assert.ok(id in modules,'unexpected dependency '+id);return modules[id];},Date,JSON,Error,crypto:globalThis.crypto,console});
  const state=()=>JSON.parse(f.sql.prepare('SELECT state FROM desk_plans WHERE id=?').get(job.id).state);

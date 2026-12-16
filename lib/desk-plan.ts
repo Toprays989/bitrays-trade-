@@ -84,6 +84,7 @@ export type Leg = {
   trailing: boolean;
 };
 export type State = {
+  lastExitExecution?: import("./desk-execution-timing.ts").DeskExitExecutionTiming;
   trendExitState?:TrendExitState;
   trendExitReason?:string;
   trendExitKey?:"STRUCTURE_INVALID"|"STOP"|"TREND_EXIT";

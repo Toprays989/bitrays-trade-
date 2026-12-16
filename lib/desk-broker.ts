@@ -23,6 +23,7 @@ import {
 import { submitLiveReduceMarketOrder } from "./execution/exchange-order-gateway";
 import { confirmMissingDeskEntry, runPreparedDeskEntry } from "./desk-missing-order";
 import { checkDeskDirectionalBook } from "./desk-direction-book";
+import type { DeskExitExecutionTrace } from "./desk-execution-timing";
 import {
   cancelBinanceSpotOrder,
   getBinanceSpotAccount,
@@ -70,6 +71,7 @@ export async function prepareExecution(
   peer?: Leg,
   peerClientIds: string[] = [],
   peerSettings?: Pick<Plan,'leverage'|'margin'>,
+  exitTrace?: DeskExitExecutionTrace,
 ) {
   await assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK");
   const symbol = p.symbol;
@@ -190,16 +192,20 @@ export async function prepareExecution(
     clientOrderId: t.id,
   };
   if (t.close)
-    return async () =>
-      String(
-        (
-          await submitLiveReduceMarketOrder(keys, {
+    return async () => {
+      const receipt = await submitLiveReduceMarketOrder(keys, {
             ...common,
             executionScope: { owner: c.ownerEmail, accountId: p.accountId },
             quantityStep: r.step,
-          })
-        ).data.orderId,
-      );
+            reduceVerification: book.reduceVerification,
+            onRequestDispatch: exitTrace?.dispatched,
+          });
+      if (exitTrace) {
+        exitTrace.proxyDispatched(receipt.proxyDispatchedAt);
+        exitTrace.timing.verificationSource = receipt.executionTiming?.verificationSource;
+      }
+      return String(receipt.data.orderId);
+    };
   const wallet = await getBinanceLiveAccountBalance(keys);
   if(p.strategy)await assertStrategyWalletBudget(env.DB,c.ownerEmail,p,wallet.availableBalance,book.positions.map(x=>`${x.symbol}:${x.positionSide}`),wallet.totalMarginBalance);
   check(wallet.availableBalance > (value * 1.01) / p.leverage, "保证金不足");

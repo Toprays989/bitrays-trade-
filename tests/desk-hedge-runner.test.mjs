@@ -8,6 +8,7 @@ import * as plans from '../lib/desk-plan.ts';
 import * as dispatch from '../lib/strategy-live-dispatch-guard.ts';
 import * as partial from '../lib/desk-partial-protection.ts';
 import * as missing from '../lib/desk-missing-order.ts';
+import * as executionTiming from '../lib/desk-execution-timing.ts';
 import {checkDeskDirectionalBook} from '../lib/desk-direction-book.ts';
 import {parseLiveStrategyPolicy,buildStrategyDeskPlan} from '../lib/strategy-live-policy.ts';
 import {reserveStrategyLivePlan} from '../lib/strategy-live-admission.ts';
@@ -32,6 +33,7 @@ test('actual runner opens LONG beside an owned SHORT, reconciles once and exits 
    return async()=>{assert.equal(JSON.parse(f.sql.prepare('SELECT state FROM desk_plans WHERE id=?').get(job.id).state).ticket.id,t.id);sent.push({id:t.id,side:t.side,close:t.close});if(t.close)positions.delete(t.side);else positions.set(t.side,t.size);return'new-order-'+sent.length;};
   },async lookup(cred,p,t){return{id:t.exchangeId,filled:t.size,price:mark,status:'FILLED'};},async cancelTicket(){throw Error('unexpected cancel');},async manageNative(){throw Error('unexpected native');}};
   const modules={'cloudflare:workers':{env:{DB:f.db}},'drizzle-orm':{and(){},eq(){}},'../db':{getDb:()=>chain},'../db/schema':{exchangeCredentials:{},tradingAccounts:{},userAccess:{}},'./control-access-policy':{resolveStoredAccess:()=>({permissions:['trade:live_order:create','trade:position:close','trade:manual:create','trade:automation:run']})},'./live-trading-control':{liveTradingAllowedByServer:async()=>true},'./desk-plan':plans,'./desk-market':{deskRule:async()=>rule()},'./desk-partial-protection':partial,'./strategy-live-dispatch-guard':dispatch,'./desk-missing-order':missing,'./desk-broker':broker};
+  modules['./desk-execution-timing']=executionTiming;
   const exports={},js=ts.transpileModule(readFileSync('lib/desk-runner.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   runInNewContext(js,{exports,require:id=>{assert.ok(id in modules,id);return modules[id];},Date,JSON,Error,crypto:globalThis.crypto,console});
   const tick=async()=>{f.sql.prepare('UPDATE desk_plans SET due=0 WHERE id=?').run(job.id);await exports.runDesk();};

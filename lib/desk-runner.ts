@@ -9,6 +9,7 @@ import { deskRule } from "./desk-market";
 import { protectPartialPosition, terminalOrder } from "./desk-partial-protection";
 import {assertStrategyEntry,strategyEntryAllowed} from "./strategy-live-dispatch-guard";
 import { DeskEntryNotSubmittedError } from "./desk-missing-order";
+import { startDeskExitExecutionTiming } from "./desk-execution-timing";
 import {
   manageNative,
   prepareExecution,
@@ -238,8 +239,13 @@ async function run(row: Row) {
       const rule = await deskRule(p.venue, p.symbol);
       const ticket = nextTicket(p, s, rule);
       if (ticket) {
-        await authorize(row.owner, p, row.credential_iv, true, ticket.close);
-        const peer = await peerPlan(row.owner, p, row.id);
+        const exitTrace = ticket.close ? startDeskExitExecutionTiming(ticket.id) : undefined;
+        if (exitTrace) s.lastExitExecution = exitTrace.timing;
+        const [, peer] = await Promise.all([
+          authorize(row.owner, p, row.credential_iv, true, ticket.close),
+          peerPlan(row.owner, p, row.id),
+        ]);
+        exitTrace?.mark("authorizedAndPeerChecked");
         if (peer?.state.ticket && (p.venue!=='BINANCE_USDM'||peer.config.side===ticket.side)) {
           s.error = ticket.close
             ? "同合约委托核对中，暂缓平仓"
@@ -279,8 +285,11 @@ async function run(row: Row) {
           peer?.state.leg,
           [peer?.state.ticket?.id,peer?.state.protectionTicket?.id].filter((x):x is string=>!!x),
           peer?.config,
+          exitTrace,
         );
+        exitTrace?.mark("executionPrepared");
         await authorize(row.owner, p, row.credential_iv, true, ticket.close);
+        exitTrace?.mark("finalAuthorization");
         check(Date.now() - rule.time < 15000, "行情已过期，请重新确认");
         ticket.signalPrice = rule.price;
         s.ticket = ticket;
@@ -292,6 +301,7 @@ async function run(row: Row) {
           await save(row, s, 2000);
           return;
         }
+        exitTrace?.mark("ticketPersisted");
         // Current exposure and wallet reservations are checked before this point.
         // Historical turnover is not an opening budget: do not read or append
         // the legacy rolling-day desk_reservations ledger here.
@@ -300,10 +310,15 @@ async function run(row: Row) {
           throw new Error("加仓核验超时，未提交");
         }
         ticket.exchangeId = await send();
+        if (exitTrace) exitTrace.timing.outcome = ticket.exchangeId ? "ACKNOWLEDGED" : "FAILED_OR_UNCERTAIN";
         if (!ticket.exchangeId) s.error = "订单待核对，禁止重发";
       }
     }
   } catch (e) {
+    if (s.lastExitExecution && s.ticket?.id === s.lastExitExecution.requestId &&
+        s.lastExitExecution.outcome !== "ACKNOWLEDGED") {
+      s.lastExitExecution.outcome = "FAILED_OR_UNCERTAIN";
+    }
     if (e instanceof DeskEntryNotSubmittedError && s.ticket && !s.ticket.close && !s.leg && !s.protectionTicket) {
       s.ticket.submissionFailureCode = e.code;
       const rule = await deskRule(p.venue, p.symbol).catch(() => null);

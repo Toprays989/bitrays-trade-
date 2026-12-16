@@ -1,4 +1,5 @@
 import { verificationQuantity } from "./binance-verification.ts";
+import { createReducePositionVerificationStore } from "./reduce-position-verification.ts";
 import { env } from "cloudflare:workers";
 import { createHmac } from "node:crypto";
 import { createFundingQueryCache } from "./funding-query-cache";
@@ -22,6 +23,7 @@ const RESPONSE_BODY_TIMEOUT_MS = 7_000;
 const SERVER_TIME_CACHE_MS = 30_000;
 const SERVER_TIME_STALE_FALLBACK_MS = 15 * 60_000;
 export const LOCAL_POSITION_MISSING_CODE = -90_001;
+const reducePositionVerifications = createReducePositionVerificationStore();
 let serverTimeCache: {
   offset: number;
   latencyMs: number;
@@ -1150,6 +1152,7 @@ export async function signedLiveRequest<T>(
     protectiveClose?: boolean;
     /** A timed-out exchange write may already have executed remotely. */
     executionUnknownOnTimeout?: boolean;
+    onRequestDispatch?: (at: number) => void;
   } = {},
 ) {
   const requestStartedAt = Date.now();
@@ -1165,7 +1168,10 @@ export async function signedLiveRequest<T>(
   );
   let response: Response;
   let payload: T & { code?: number; msg?: string };
+  let requestDispatchedAt = 0;
   try {
+    requestDispatchedAt = Date.now();
+    options.onRequestDispatch?.(requestDispatchedAt);
     response = await timedFetch(
       `${liveBaseUrl()}${path}?${query.toString()}`,
       {
@@ -1212,6 +1218,8 @@ export async function signedLiveRequest<T>(
     data: payload,
     latencyMs: Date.now() - requestStartedAt,
     clockLatencyMs: clock.latencyMs,
+    requestDispatchedAt,
+    proxyDispatchedAt: Number(response.headers.get("x-nq-order-dispatched-at")) || undefined,
     usedWeight:
       Number(response.headers.get("x-mbx-used-weight-1m") ?? 0) || null,
   };
@@ -1821,9 +1829,11 @@ export async function getLiveAccountPositionSnapshots(
   );
   if (!Array.isArray(positions.data))
     throw new BinanceLiveError("Binance 实盘仓位返回格式异常", 502);
+  const normalized = normalizeLiveAccountPositionSnapshots(positions.data);
   return {
+    reduceVerification: reducePositionVerifications.capture(credentials, normalized),
     hedgeMode: positions.data.some((row) => row.positionSide !== "BOTH"),
-    positions: normalizeLiveAccountPositionSnapshots(positions.data).map(
+    positions: normalized.map(
       (position) => ({
         ...position,
         liquidationPriceObservedAt: Date.now(),
@@ -1892,11 +1902,14 @@ export async function submitLiveReduceMarketOrder(
     quantity: number;
     clientOrderId: string;
     quantityStep?: number;
+    reduceVerification?: object;
+    onRequestDispatch?: (at: number) => void;
   },
 ) {
   const reductionStartedAt = Date.now();
   const positionVerificationStartedAt = Date.now();
-  const position = await getLivePositionSnapshot(credentials, order.symbol, order.positionSide);
+  const prepared = reducePositionVerifications.consume(order.reduceVerification, credentials, order.symbol, order.positionSide);
+  const position = prepared ?? await getLivePositionSnapshot(credentials, order.symbol, order.positionSide);
   const positionVerificationCompletedAt = Date.now();
   if (!Number.isFinite(position.quantity) || position.quantity <= 0)
     throw new BinanceLiveError(
@@ -1948,6 +1961,7 @@ export async function submitLiveReduceMarketOrder(
     price?: string;
   }>(credentials, "POST", "/fapi/v1/order", params, {
     protectiveClose: true,
+    onRequestDispatch: order.onRequestDispatch,
   });
   const orderRequestCompletedAt = Date.now();
   const shadowEvidence = {
@@ -1964,6 +1978,7 @@ export async function submitLiveReduceMarketOrder(
     executionShadow: shadowEvidence,
     executionTiming: {
       version: "nexus-reduce-execution-timing-v1",
+      verificationSource: prepared ? "PREPARED" as const : "REFRESHED" as const,
       totalMs: Math.max(0, orderRequestCompletedAt - reductionStartedAt),
       positionVerificationMs: Math.max(
         0,
