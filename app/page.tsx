@@ -183,6 +183,8 @@ import {
 } from "./components/account-action-dialogs";
 import { AddTradingAccountDialog } from "./components/add-trading-account-dialog";
 import { AccountRiskPanel } from "./components/account-risk-panel";
+import type { AccountDrawdownConfiguration } from "../lib/account-daily-drawdown";
+import { keepLatestAccountDrawdown, mergeAccountDrawdown } from "./client/account-drawdown-state";
 import { StrategyBusinessLogView } from "./components/strategy-business-log-view";
 import {
   ManualMarketHistoryChart,
@@ -1203,6 +1205,14 @@ function WorkspacePage({
       () => void loadExchangeCredentials(true),
       30_000,
     );
+    return () => window.clearInterval(timer);
+  }, [active, accessProfile]);
+
+  useEffect(() => {
+    if (active !== "accounts" || !accessProfile) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadAccountDrawdowns();
+    }, 10_000);
     return () => window.clearInterval(timer);
   }, [active, accessProfile]);
 
@@ -2646,7 +2656,8 @@ function WorkspacePage({
         accounts?: TradingAccount[];
       };
       if (!response.ok) throw new Error(result.error ?? "资金账户加载失败");
-      setTradingAccounts(result.accounts ?? []);
+      setTradingAccounts(current => (result.accounts ?? []).map(account =>
+        keepLatestAccountDrawdown(account, current.find(previous => previous.id === account.id))));
       const firstActiveStrategyAccount =
         result.accounts?.find(
           (account) => account.isActive && account.accountType === "STRATEGY",
@@ -2942,6 +2953,46 @@ function WorkspacePage({
     } finally {
       setTradingAccountBusy("");
     }
+  }
+
+  function mergeAccountDrawdowns(protections: AccountDrawdownConfiguration[]) {
+    setTradingAccounts(current => current.map(account => {
+      const protection = protections.find(row => row.id === account.id);
+      return protection ? mergeAccountDrawdown(account, protection) : account;
+    }));
+  }
+
+  async function loadAccountDrawdowns(quiet = true) {
+    try {
+      const response = await fetch("/api/control/accounts/drawdown", { cache: "no-store" });
+      const result = await readJsonResponse(response) as { error?: string; protections?: AccountDrawdownConfiguration[] };
+      if (!response.ok) throw new Error(result.error ?? "回撤快照读取失败");
+      mergeAccountDrawdowns(result.protections ?? []);
+    } catch (error) {
+      if (!quiet) setToast(error instanceof Error ? error.message : "回撤快照读取失败");
+    }
+  }
+
+  async function saveAccountDrawdown(account: TradingAccount, limit: number, expectedLimit: number) {
+    if (tradingAccountBusy) return false;
+    setTradingAccountBusy(account.accountId);
+    try {
+      const response = await fetch("/api/control/accounts/drawdown", {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: account.id, dailyLossLimitPercent: limit, expectedDailyLossLimitPercent: expectedLimit }),
+      });
+      const result = await readJsonResponse(response) as { error?: string; protection?: AccountDrawdownConfiguration };
+      if (!response.ok || !result.protection) {
+        if (response.status === 409) await loadAccountDrawdowns();
+        throw new Error(result.error ?? "回撤上限保存失败");
+      }
+      mergeAccountDrawdowns([result.protection]);
+      setToast("回撤上限已保存，沿用当日峰值权益基准");
+      return true;
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "回撤上限保存失败");
+      return false;
+    } finally { setTradingAccountBusy(""); }
   }
 
   async function saveTradingAccount(
@@ -10965,6 +11016,8 @@ function WorkspacePage({
           canManage={can("sys:account:manage")}
           busyAccountId={tradingAccountBusy}
           onPause={setPauseAccountTarget}
+          onSaveDrawdown={saveAccountDrawdown}
+          onRefresh={() => void loadAccountDrawdowns(false)}
         />
         <CredentialEditorDialog
           open={credentialModalOpen}

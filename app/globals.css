@@ -1800,6 +1800,7 @@ nav::-webkit-scrollbar-thumb {
   justify-content: flex-start;
   gap: 3px;
 }
+.account-utilization-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
 .account-utilization-grid small em {
   font-style: normal;
 }
@@ -1807,6 +1808,35 @@ nav::-webkit-scrollbar-thumb {
   align-self: flex-start;
   margin-top: 7px;
 }
+.account-drawdown-control {
+  width: 100%;
+  margin: 10px 0 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.account-drawdown-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+.account-drawdown-heading span { font-size: 11px; }
+.account-drawdown-heading .negative { color: var(--red); }
+.account-drawdown-control small { font-size: 10px; }
+.account-drawdown-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.account-drawdown-metrics dt { color: var(--muted); font-size: 11px; }
+.account-drawdown-metrics dd { margin: 4px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+.account-drawdown-form { display: grid; grid-template-columns: minmax(90px, 1fr) 95px; align-items: center; gap: 8px; }
+.account-drawdown-form label { font-size: 12px; }
+.account-drawdown-form input { width: 100%; min-width: 0; }
+.account-drawdown-form button, .account-drawdown-form > small { grid-column: 1 / -1; }
+.account-drawdown-notice { color: var(--amber); font-size: 11px; }
 .reserve-setting {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 78px;

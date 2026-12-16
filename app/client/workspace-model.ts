@@ -651,6 +651,7 @@ export type TradeReadiness = {
   lastCheckedAt?: string | number | null;
 };
 export type TradingAccount = {
+  drawdownProtection?: import("../../lib/account-daily-drawdown").AccountDailyDrawdown | null;
   exchange?: ExchangeCredential["exchange"] | null;
   id: number;
   accountId: string;

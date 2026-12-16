@@ -1,4 +1,6 @@
 import { deskConflict } from "../../../../lib/desk-guard";
+import { env } from "cloudflare:workers";
+import { readAccountDrawdownProtections } from "../../../../lib/account-daily-drawdown";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { isExchange } from "../../../../lib/account-exchange";
 import { getDb } from "../../../../db";
@@ -59,7 +61,13 @@ export async function GET(request: Request) {
   );
   const dailyMetrics = new Map((await Promise.all(accounts.map(async (account) => [account.accountId, await readTradingAccountDailyPnl(user, account)] as const))));
   const serverLiveTradingAllowed = await liveTradingAllowedByServer();
-  return Response.json({ accounts: accounts.map((account) => {
+  const drawdownProtections = new Map((await readAccountDrawdownProtections(env.DB, user.email)).map(row => [row.id, row]));
+  return Response.json({ accounts: accounts.map((rawAccount) => {
+    const protection = drawdownProtections.get(rawAccount.id);
+    const account = { ...rawAccount,
+      dailyLossLimitPercent: protection?.dailyLossLimitPercent ?? rawAccount.dailyLossLimitPercent,
+      updatedAt: protection ? new Date(protection.updatedAt) : rawAccount.updatedAt,
+      drawdownProtection: protection?.drawdownProtection ?? null };
     const openPositions = positions.filter((item) => item.accountId === account.accountId && item.status === "OPEN");
     const pendingOrders = orders.filter((item) => item.accountId === account.accountId && !item.testOnly && ["PENDING", "EXECUTION_UNKNOWN"].includes(item.status));
     const credential = credentials.find((item) => item.accountId === account.accountId);

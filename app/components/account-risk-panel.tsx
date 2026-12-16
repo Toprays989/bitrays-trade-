@@ -1,12 +1,15 @@
 "use client";
 
 import type { TradingAccount } from "../client/workspace-model";
+import { AccountDrawdownControl } from "./account-drawdown-control";
 
 type AccountRiskPanelProps = {
   accounts: TradingAccount[];
   canManage: boolean;
   busyAccountId: string | null;
   onPause: (account: TradingAccount) => void;
+  onSaveDrawdown: (account: TradingAccount, limit: number, expectedLimit: number) => Promise<boolean>;
+  onRefresh: () => void;
 };
 
 function riskLevelLabel(account: TradingAccount) {
@@ -44,14 +47,17 @@ export function AccountRiskPanel({
   canManage,
   busyAccountId,
   onPause,
+  onSaveDrawdown,
+  onRefresh,
 }: AccountRiskPanelProps) {
   return (
     <section className="panel control-panel">
       <div className="panel-head">
         <div>
-          <h2>账户可用状态</h2>
-          <p>这里只管理账户是否可用及连接状态；下单、杠杆、资金和止盈止损参数由各策略独立配置</p>
+          <h2>账户状态与回撤保护</h2>
+          <p>回撤按当日峰值权益计算，UTC 换日。保存后立即生效，不重置基准；提高上限可能恢复运行中策略的开仓，降低上限可能触发已有仓位退出。</p>
         </div>
+        <button type="button" className="text-action" disabled={Boolean(busyAccountId)} onClick={onRefresh}>刷新权益快照</button>
       </div>
       <div className="mini-metrics account-utilization-grid">
         {accounts.map((account) => {
@@ -104,6 +110,9 @@ export function AccountRiskPanel({
                 </em>{" "}
                 USDT
               </small>
+              {account.accountType === "STRATEGY" && account.exchange === "BINANCE_USDM" && <AccountDrawdownControl
+                account={account} disabled={!canManage || Boolean(busyAccountId)} onSave={onSaveDrawdown}
+              />}
               <button
                 className="text-action"
                 disabled={

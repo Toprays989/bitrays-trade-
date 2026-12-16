@@ -223,6 +223,10 @@ export function AccountDirectoryRow({
           >
             保存
           </button>
+          {!isMainAccount && exchange === "BINANCE_USDM" && <button type="button" className="text-action"
+            onClick={() => document.getElementById(`account-drawdown-${account.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}>
+            回撤保护
+          </button>}
           {!isMainAccount && account.accountId !== "bys-main" && (
             <button
               className="text-action danger-text"
