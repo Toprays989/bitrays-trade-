@@ -1,12 +1,14 @@
 export const PRIVATE_POSITION_RISK_TTL_MS = 750;
 export const PRIVATE_ACCOUNT_TTL_MS = 2_000;
 export const PRIVATE_ORDER_QUERY_TTL_MS = 2_000;
+export const PRIVATE_ACCOUNT_CONFIG_TTL_MS = 30_000;
 
 export function privateStateCacheTtl(method, pathname, hasApiKey) {
   if (method !== "GET" || !hasApiKey) return 0;
   if (pathname === "/fapi/v3/positionRisk")
     return PRIVATE_POSITION_RISK_TTL_MS;
   if (pathname === "/fapi/v3/account") return PRIVATE_ACCOUNT_TTL_MS;
+  if (pathname === "/fapi/v1/accountConfig") return PRIVATE_ACCOUNT_CONFIG_TTL_MS;
   if (pathname === "/fapi/v1/order") return PRIVATE_ORDER_QUERY_TTL_MS;
   return 0;
 }

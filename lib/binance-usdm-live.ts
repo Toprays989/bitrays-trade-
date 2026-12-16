@@ -1,6 +1,7 @@
 import { verificationQuantity } from "./binance-verification.ts";
 import { env } from "cloudflare:workers";
 import { createHmac } from "node:crypto";
+import {loadBinanceAccountWallet} from "./binance-account-wallet";
 import {
   normalizeLiveAccountPositionSnapshots,
   normalizeLivePositionSnapshot,
@@ -1379,12 +1380,13 @@ export async function verifyLiveAccount(credentials: {
       totalOpenOrderInitialMargin: string;
       availableBalance: string;
     }>(credentials, "GET", "/fapi/v3/account"),
-    signedLiveRequest<{ dualSidePosition: boolean }>(
+    signedLiveRequest<{ dualSidePosition: boolean;canTrade:boolean }>(
       credentials,
       "GET",
-      "/fapi/v1/positionSide/dual",
+      "/fapi/v1/accountConfig",
     ),
   ]);
+  if(positionMode.data.canTrade!==true||typeof positionMode.data.dualSidePosition!=="boolean")throw new BinanceLiveError("币安账户交易权限或持仓模式未就绪",409);
   const hedgeMode = Boolean(positionMode.data.dualSidePosition);
   const { contract } = await getBinanceLiveContractRule("BTCUSDT");
   const quantity = verificationQuantity(contract);
@@ -1405,7 +1407,7 @@ export async function verifyLiveAccount(credentials: {
   );
   return {
     canTrade: true,
-    accountCanTradeReported: Boolean(account.data.canTrade),
+    accountCanTradeReported: positionMode.data.canTrade,
     tradeTestAccepted: true,
     totalWalletBalance: account.data.totalWalletBalance,
     totalUnrealizedProfit: account.data.totalUnrealizedProfit,
@@ -1427,26 +1429,7 @@ export async function getBinanceLiveAccountBalance(credentials: {
   apiKey: string;
   secretKey: string;
 }) {
-  const account = await signedLiveRequest<{
-    canTrade: boolean;
-    totalWalletBalance: string;
-    totalUnrealizedProfit: string;
-    totalMarginBalance: string;
-    totalPositionInitialMargin: string;
-    totalOpenOrderInitialMargin: string;
-    availableBalance: string;
-  }>(credentials, "GET", "/fapi/v3/account");
-  return {
-    canTrade: Boolean(account.data.canTrade),
-    totalWalletBalance: Number(account.data.totalWalletBalance),
-    totalUnrealizedProfit: Number(account.data.totalUnrealizedProfit),
-    totalMarginBalance: Number(account.data.totalMarginBalance),
-    totalPositionInitialMargin: Number(account.data.totalPositionInitialMargin),
-    totalOpenOrderInitialMargin: Number(account.data.totalOpenOrderInitialMargin),
-    availableBalance: Number(account.data.availableBalance),
-    latencyMs: account.latencyMs,
-    usedWeight: account.usedWeight,
-  };
+  return loadBinanceAccountWallet(path=>signedLiveRequest(credentials,"GET",path));
 }
 
 export async function getBinanceLiveMaximumLeverageUniverse(

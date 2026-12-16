@@ -37,7 +37,9 @@ export async function runBoundLiveStrategies(strategyId?:number){
    if(!prior||now-prior.seen>10000){
     const book=await getLiveAccountPositionSnapshots(context.keys),observedAt=Date.now();
     const wallet=await getBinanceLiveAccountBalance(context.keys);
-    tradingAssert(wallet.canTrade&&Number.isFinite(wallet.totalMarginBalance)&&wallet.totalMarginBalance>0&&Number.isFinite(wallet.availableBalance),"账户权益或可用余额不可用");
+    tradingAssert(wallet.canTrade,"币安账户当前不允许交易，请检查账户交易权限");
+    tradingAssert(Number.isFinite(wallet.totalMarginBalance)&&wallet.totalMarginBalance>0,"币安合约账户权益不足，无法新增风险");
+    tradingAssert(Number.isFinite(wallet.availableBalance)&&wallet.availableBalance>=0,"币安可用保证金异常或为负，无法新增风险");
     const day=new Date(now).toISOString().slice(0,10);
     await env.DB.prepare(`INSERT INTO strategy_live_account_snapshots(owner_email,account_id,day_key,opening_equity,peak_equity,equity,available,position_count,seen,position_keys_json) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_email,account_id) DO UPDATE SET opening_equity=CASE WHEN day_key=excluded.day_key THEN opening_equity ELSE excluded.equity END,peak_equity=CASE WHEN day_key=excluded.day_key THEN MAX(peak_equity,excluded.equity) ELSE excluded.equity END,day_key=excluded.day_key,equity=excluded.equity,available=excluded.available,position_count=excluded.position_count,seen=excluded.seen,position_keys_json=excluded.position_keys_json WHERE strategy_live_account_snapshots.seen<=excluded.seen`).bind(binding.owner_email,binding.account_id,day,wallet.totalMarginBalance,wallet.totalMarginBalance,wallet.totalMarginBalance,wallet.availableBalance,book.positions.length,observedAt,JSON.stringify(book.positions.map(p=>`${p.symbol}:${p.positionSide}`))).run();
    }
