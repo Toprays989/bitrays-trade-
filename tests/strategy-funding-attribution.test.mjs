@@ -37,7 +37,7 @@ test('shared funding history cache deduplicates symbols/days and rejects incompl
  let clock=at+120000,calls=0;
  const load=createFundingHistoryCache(async(s)=>{calls++;return rates.map(r=>({...r,symbol:s}));},()=>clock);
  const rows=await Promise.all(Array.from({length:20},()=>load(symbol,at-60000,at+60000)));assert.equal(calls,1);assert.equal(rows[0].length,1);
- await load('BBBUSDT',at-60000,at+60000);assert.equal(calls,2);clock+=60001;await load(symbol,at-60000,at+60000);assert.equal(calls,3);
+ await load('BBBUSDT',at-60000,at+60000);assert.equal(calls,2);clock+=60001;await load(symbol,at-60000,at+60000);assert.equal(calls,2);clock+=240000;await load(symbol,at-60000,at+60000);assert.equal(calls,3);
  let failures=0;const bad=createFundingHistoryCache(async()=>{failures++;return Array(200).fill(rates[0]);},()=>clock);await assert.rejects(bad(symbol,at-60000,at+60000),/不完整/);await assert.rejects(bad(symbol,at-60000,at+60000),/不完整/);assert.equal(failures,2);
  await assert.rejects(load(symbol,at-8*86400000,at),/范围/);
 });

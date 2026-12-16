@@ -9,8 +9,8 @@ export function createFundingHistoryCache(load, now = Date.now) {
       if (!entry || entry.expires <= now()) {
         for (const [k, v] of cache) if (v.expires <= now()) cache.delete(k);
         while (cache.size >= 256) cache.delete(cache.keys().next().value);
-        const ttl=day+86399999<now()-3600000?21600000:60000;
-        entry = { expires: ttl===60000?Math.min(now()+ttl,Math.floor(now()/60000)*60000+60000):now()+ttl, value: Promise.resolve().then(() => load(symbol, day, day + 86399999)) };
+        const ttl=day+86399999<now()-3600000?21600000:300000;
+        entry = { expires: ttl===300000?Math.min(now()+ttl,Math.floor(now()/3600000)*3600000+3600000):now()+ttl, value: Promise.resolve().then(() => load(symbol, day, day + 86399999)) };
         cache.set(key, entry);
       }
       try {
