@@ -66,7 +66,7 @@ function liveBaseUrl() {
   return proxy ? `${proxy}/live` : LIVE_BASE_URL;
 }
 
-function marketSnapshotBaseUrl() {
+export function marketSnapshotBaseUrl() {
   const proxy = proxyBaseUrl();
   if (!proxy)
     throw new BinanceLiveError(
@@ -1314,6 +1314,7 @@ export async function getBinanceLiveFundingIncome(
     endTime,
     limit: 1000,
   });
+  if(result.data.length>=1000)throw new BinanceLiveError("资金费记录达到查询上限，不能标记为完整费用",409);
   return result.data.map((row) => ({
     symbol: row.symbol,
     incomeType: row.incomeType,

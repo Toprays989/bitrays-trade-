@@ -8,6 +8,8 @@ import {parseLiveStrategyPolicy,buildStrategyDeskPlan} from "./strategy-live-pol
 import {reserveStrategyLivePlan} from "./strategy-live-admission";
 import type {StrategyBinding} from "./strategy-paper-pipeline";
 import {tradingAssert} from "./unified-trading-policy";
+import {loadQuickStrategyMarket} from "./quick-strategy-market";
+import {QUICK_TREND_MODEL,quickTrendSignal,type QuickMarketRow,type QuickSignal} from "./quick-three-minute";
 
 export async function runBoundLiveStrategies(strategyId?:number){
  const bindings=(await env.DB.prepare("SELECT b.* FROM strategy_execution_bindings b JOIN strategies s ON s.id=b.strategy_id WHERE b.environment='LIVE' AND s.strategy_type='SIMPLE_REBOUND' AND (? IS NULL OR b.strategy_id=?) ORDER BY coalesce(b.last_seen,0),b.strategy_id LIMIT 10").bind(strategyId??null,strategyId??null).all<StrategyBinding>()).results;
@@ -17,6 +19,7 @@ export async function runBoundLiveStrategies(strategyId?:number){
  let entering=false;
  // Risk snapshots continue for paused/archived bindings with owned positions.
  let market:Awaited<ReturnType<typeof loadSimpleReboundMarketRows>>|undefined;
+ let quick:QuickMarketRow[]|undefined;
  for(const binding of bindings){
   const decisions:{symbol:string;outcome:string;reason:string}[]=[];
   try{
@@ -44,20 +47,28 @@ export async function runBoundLiveStrategies(strategyId?:number){
     tradingAssert(heartbeat&&Date.now()-heartbeat.seen<20000,"实盘仓位执行器离线，禁止新增风险");
     const policy=parseLiveStrategyPolicy(JSON.parse(binding.policy_json));
     tradingAssert(policy.leverage<=Math.min(context.account.maxLeverage,context.credential.maxLeverage)&&policy.orderNotionalUsdt<=context.credential.maxOrderNotionalUsdt,"策略单笔金额或杠杆超出账户上限");
-    market??=await loadSimpleReboundMarketRows();
+    if(policy.model===QUICK_TREND_MODEL){
+     const symbols=[...new Set(bindings.filter(b=>b.enabled&&JSON.parse(b.policy_json).model===QUICK_TREND_MODEL).flatMap(b=>JSON.parse(b.policy_json).allowedSymbols as string[]))];
+     quick??=await loadQuickStrategyMarket(symbols);
+    }else market??=await loadSimpleReboundMarketRows();
     const slots=Array.from({length:5},(_,i)=>owned[i]?{slotId:i+1,symbol:(JSON.parse(owned[i].config)).symbol,entryPrice:(JSON.parse(owned[i].state)).leg?.price??1,openedAtMs:Date.now()}:null);
-    const signal=runSimpleReboundCycle({market:market.filter(row=>policy.allowedSymbols.includes(row.symbol)),slots,nowMs:Date.now()});
+    const ownedSymbols=new Set(owned.map(o=>JSON.parse(o.config).symbol as string));
+    const signal=policy.model===QUICK_TREND_MODEL?{orderPlans:quick!.filter(row=>policy.allowedSymbols.includes(row.symbol)&&!ownedSymbols.has(row.symbol)).map(row=>quickTrendSignal(row)).filter((s):s is QuickSignal=>!!s)}:runSimpleReboundCycle({market:market!.filter(row=>policy.allowedSymbols.includes(row.symbol)),slots,nowMs:Date.now()});
+    let queued=0;
     for(const candidate of signal.orderPlans){
+     if(queued>=Math.max(0,policy.maxPositions-owned.length)){decisions.push({symbol:"*",outcome:"WAIT",reason:"策略仓位及在途订单席位已满"});break;}
      try{
-      const source=market.find(row=>row.symbol===candidate.symbol);tradingAssert(source?.eventAtMs,"缺少缓存行情时间");
+      const fast="candleAt" in candidate?candidate:undefined;
+      const source=fast?{eventAtMs:fast.signalAt}:market!.find(row=>row.symbol===candidate.symbol);tradingAssert(source?.eventAtMs,"缺少缓存行情时间");
       const rule=await deskRule("BINANCE_USDM",candidate.symbol);
-      const signalId=`LIVE-${binding.strategy_id}-V${binding.config_version}-${candidate.symbol}-${Math.floor(source.eventAtMs/60000)}`;
-      const built=buildStrategyDeskPlan({strategyId:binding.strategy_id,bindingRevision:binding.revision,configVersion:binding.config_version,signalId,accountId:binding.account_id,credentialId:context.credential.id,policy,rule,signalAt:source.eventAtMs});
+      const signalId=fast?`QUICK-LIVE-${binding.strategy_id}-V${binding.config_version}-${candidate.symbol}-${fast.candleAt}`:`LIVE-${binding.strategy_id}-V${binding.config_version}-${candidate.symbol}-${Math.floor(source.eventAtMs/60000)}`;
+      const built=buildStrategyDeskPlan({strategyId:binding.strategy_id,bindingRevision:binding.revision,configVersion:binding.config_version,signalId,accountId:binding.account_id,credentialId:context.credential.id,policy,rule,signalAt:source.eventAtMs,signal:fast});
       const admitted=await reserveStrategyLivePlan(env.DB,{owner:binding.owner_email,accountId:binding.account_id,credentialIv:context.credential.apiKeyIv,signalId,strategyId:binding.strategy_id,configVersion:binding.config_version,bindingRevision:binding.revision,policy,...built,maxAccountPositions:context.account.maxOpenPositions,reservePercent:context.account.reservePercent,equityLimit:context.account.equityLimit,maxSymbolMarginPercent:context.account.maxSymbolMarginPercent,dailyLossLimitPercent:context.account.dailyLossLimitPercent});
       decisions.push({symbol:candidate.symbol,outcome:admitted.replayed?"DUPLICATE":"QUEUED",reason:`DESK #${admitted.id} 已预留预算，等待实盘执行与成交对账`});
+      if(!admitted.replayed)queued++;
      }catch(error){decisions.push({symbol:candidate.symbol,outcome:"BLOCKED",reason:error instanceof Error?error.message:"准入失败"});}
     }
-    if(!signal.orderPlans.length)decisions.push({symbol:"*",outcome:"WAIT",reason:owned.length>=policy.maxPositions?"策略仓位及在途订单席位已满":"允许品种暂无新信号"});
+    if(!signal.orderPlans.length)decisions.push({symbol:"*",outcome:"WAIT",reason:owned.length>=policy.maxPositions?"策略仓位及在途订单席位已满":policy.model===QUICK_TREND_MODEL?"等待完整15分钟K线缓存或明确趋势":"允许品种暂无新信号"});
    }
   }catch(error){decisions.push({symbol:"*",outcome:"BLOCKED",reason:error instanceof Error?error.message:"实盘策略检查失败"});}
   const result={environment:"LIVE",strategyId:binding.strategy_id,decisions};

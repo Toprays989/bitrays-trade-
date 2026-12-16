@@ -1,5 +1,6 @@
 import type { AccountExchange } from "./account-exchange";
 import { positionRoePercent } from "./position-roe.ts";
+import {quickExitReason,type QuickExitPolicy,type PositionCosts} from "./quick-three-minute.ts";
 
 export type Direction = "LONG" | "SHORT";
 export type Band = {
@@ -21,7 +22,7 @@ export type Rule = {
   time: number;
 };
 export type Plan = {
-  strategy?:{id:number;bindingRevision:number;configVersion:number;signalId:string;expiresAt:number;holdMs:number;deskPlanId?:string};
+  strategy?:{id:number;bindingRevision:number;configVersion:number;signalId:string;expiresAt:number;holdMs:number;deskPlanId?:string;exitPolicy?:QuickExitPolicy};
   mode: "MANUAL" | "GRID";
   venue: AccountExchange;
   accountId: string;
@@ -80,6 +81,8 @@ export type Leg = {
 };
 export type State = {
   strategyOpenedAt?:number;
+  strategyCosts?:PositionCosts;
+  strategyExitReason?:"STRUCTURE_INVALID"|"STRATEGY_EXIT";
   forceCloseReason?:"ACCOUNT_DRAWDOWN";
   native?: {
     orders: GuardOrder[];
@@ -357,7 +360,9 @@ export function nextTicket(
     const profit = rounded(positionRoePercent(l.price, r.price, p.leverage, l.side));
     const tp = targets(p);
     const last = l.taken >= tp.length - 1;
-    const strategyExit=!!p.strategy&&(r.price<l.price||now-(s.strategyOpenedAt??s.lastAt??now)>=p.strategy.holdMs);
+    const quickExit=s.strategyExitReason??(p.strategy?.exitPolicy?quickExitReason({direction:l.side,entryPrice:l.price,price:r.price,quantity:l.left,openedAt:s.strategyOpenedAt??s.lastAt??now,policy:p.strategy.exitPolicy,costs:s.strategyCosts,now}):null);
+    if(quickExit)s.strategyExitReason=quickExit;
+    const strategyExit=p.strategy?.exitPolicy?!!quickExit:!!p.strategy&&(r.price<l.price||now-(s.strategyOpenedAt??s.lastAt??now)>=p.strategy.holdMs);
     const stop =
       s.forceClose ||
       l.stopStarted ||
@@ -366,7 +371,7 @@ export function nextTicket(
       (l.trailing && profit <= p.floor);
     const addition = s.addition;
     delete s.addition;
-    if (!stop && profit < tp[l.taken]) {
+    if (!stop && (p.strategy?.exitPolicy || profit < tp[l.taken])) {
       if (!addition) return;
       check(now <= addition.expires, "加仓请求过期，未提交");
       checkAddition(p, s, r, addition.size);
@@ -389,7 +394,7 @@ export function nextTicket(
       side: l.side,
       close: true,
       size: stop ? l.left : (l.takeRemaining ?? (all ? l.left : part)),
-      key: strategyExit ? "STRATEGY_EXIT" : stop ? "STOP" : "TP",
+      key: quickExit==="STRUCTURE_INVALID"?"STRUCTURE_INVALID":strategyExit ? "STRATEGY_EXIT" : stop ? "STOP" : "TP",
       sent: now,
     };
   }
@@ -463,6 +468,7 @@ export function settle(
       purpose: t.close
         ? s.forceCloseReason==="ACCOUNT_DRAWDOWN"
           ? "账户回撤退出"
+          : t.key==="STRUCTURE_INVALID"?"结构失效退出"
           : t.key==="STRATEGY_EXIT"
           ? "策略退出"
           : s.forceClose
@@ -523,7 +529,7 @@ export function settle(
     s.leg.left = rounded(s.leg.left - filled);
     // A terminal cancel can still contain fills. Never replay a whole tranche.
     const outstanding = rounded(t.size - cumulativeFilled);
-    if ((t.key === "STOP"||t.key==="STRATEGY_EXIT") && s.leg.left > 1e-10) {
+    if (["STOP","STRATEGY_EXIT","STRUCTURE_INVALID"].includes(t.key) && s.leg.left > 1e-10) {
       s.leg.stopStarted = true;
     } else if (terminal &&
       t.key === "TP" &&
@@ -542,6 +548,7 @@ export function settle(
       delete s.leg;
       delete s.forceClose;
       delete s.forceCloseReason;
+      delete s.strategyExitReason;
       delete s.previous;
       if (!s.protectionTicket) completeFlatPosition(p, s, r);
     }

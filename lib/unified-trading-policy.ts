@@ -1,3 +1,4 @@
+import {quickExitReason,QUICK_TREND_MODEL,type QuickExitPolicy,type PositionCosts} from "./quick-three-minute.ts";
 export type TradingEnvironment = "PAPER" | "LIVE";
 export type ExitReason = "MANUAL_CLOSE" | "TAKE_PROFIT" | "STOP_LOSS" | "STRUCTURE_INVALID" | "STRATEGY_EXIT";
 export type ExitPolicy = { take: number[]; stop: number[]; expiresAt?: number };
@@ -42,11 +43,12 @@ export function validateExecutionBinding(environment: unknown, accountId: string
   return environment;
 }
 
-export function decideManagedExit(position: {direction:"LONG"|"SHORT";entry_price:number;opened_at:number;exit_policy_json?:string;take_profit_plan_json:string;stop_loss_plan_json:string}, price:number, now=Date.now()): ExitReason|null {
+export function decideManagedExit(position: {direction:"LONG"|"SHORT";entry_price:number;opened_at:number;quantity?:number;exit_policy_json?:string;take_profit_plan_json:string;stop_loss_plan_json:string}, price:number, now=Date.now(),costs?:PositionCosts): ExitReason|null {
   const take=JSON.parse(position.take_profit_plan_json) as number[], stop=JSON.parse(position.stop_loss_plan_json) as number[];
   const exit=decidePositionExit(position.direction,price,{take,stop},now);
   if(exit)return exit;
   const policy=JSON.parse(position.exit_policy_json??"{}") as {model?:string;holdMs?:number};
+  if(policy.model===QUICK_TREND_MODEL)return quickExitReason({direction:position.direction,entryPrice:position.entry_price,price,quantity:position.quantity??0,openedAt:position.opened_at,policy:policy as QuickExitPolicy,costs,now});
   if(policy.model==="SIMPLE_REBOUND"){
     tradingAssert(position.direction==="LONG"&&Number.isFinite(policy.holdMs)&&policy.holdMs!>0,"策略退出配置无效");
     if(price<position.entry_price||now-position.opened_at>=policy.holdMs!)return "STRATEGY_EXIT";

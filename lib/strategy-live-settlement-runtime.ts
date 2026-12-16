@@ -2,7 +2,7 @@ import {env} from "cloudflare:workers";
 import {authorize} from "./desk-runner";
 import type {Plan,State} from "./desk-plan";
 import {credentialContext,decryptCredential} from "./credential-vault";
-import {getBinanceLiveOrderTrades,getBinanceLiveFundingIncome} from "./binance-usdm-live";
+import {getBinanceLiveOrderTrades,getBinanceLiveFundingIncomeRange} from "./binance-usdm-live";
 import {buildStrategyLiveSettlement,type SettlementTrade} from "./strategy-live-settlement";
 import {tradingAssert} from "./unified-trading-policy";
 
@@ -20,7 +20,7 @@ export async function syncStrategyLiveSettlement(){
   const trades=new Map<string,SettlementTrade[]>();
   for(const o of orders)if(o.size>0&&o.exchangeId)trades.set(o.exchangeId,await getBinanceLiveOrderTrades(keys,job.symbol,o.exchangeId));
   const preliminary=buildStrategyLiveSettlement(job.symbol,orders,trades,[]);
-  const funding=preliminary.firstFillAt&&preliminary.lastFillAt?await getBinanceLiveFundingIncome(keys,job.symbol,preliminary.firstFillAt,preliminary.lastFillAt):[];
+  const funding=preliminary.firstFillAt&&preliminary.lastFillAt?await getBinanceLiveFundingIncomeRange(keys,job.symbol,preliminary.firstFillAt,preliminary.lastFillAt):[];
   const settlement={...buildStrategyLiveSettlement(job.symbol,orders,trades,funding),observedAt:Date.now()};
   const stateName=!settlement.priced?'UNPRICED':settlement.lastFillAt&&now-settlement.lastFillAt<300000?'PENDING':'SYNCED';
   const q=(sql:string,values:(string|number)[])=>env.DB.prepare(sql).bind(...values);

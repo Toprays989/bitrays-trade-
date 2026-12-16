@@ -16,6 +16,7 @@ import { SIMPLE_REBOUND_CONFIG } from "../../../../lib/simple-rebound-config.ts"
 import { runBoundPaperStrategies } from "../../../../lib/strategy-paper-runtime";
 import {runBoundLiveStrategies} from "../../../../lib/strategy-live-runtime";
 import {syncStrategyLiveSettlement} from "../../../../lib/strategy-live-settlement-runtime";
+import {syncQuickStrategyCosts} from "../../../../lib/quick-strategy-cost-runtime";
 
 function authorized(request: Request) {
   const configured = (
@@ -45,7 +46,7 @@ export async function POST(request: Request):Promise<Response> {
   }
   const requestedStrategyId = Number(body.strategyId ?? new URL(request.url).searchParams.get("strategyId") ?? 0);
   if(!Number.isSafeInteger(requestedStrategyId)||requestedStrategyId<0)return Response.json({error:"strategyId 无效"},{status:400});
-  if(!requestedStrategyId)await syncStrategyLiveSettlement();
+  if(!requestedStrategyId){await syncQuickStrategyCosts();await syncStrategyLiveSettlement();}
   const boundLive=await runBoundLiveStrategies(requestedStrategyId||undefined);
   if(boundLive&&requestedStrategyId)return Response.json(boundLive);
   const paper=await runBoundPaperStrategies(requestedStrategyId||undefined);

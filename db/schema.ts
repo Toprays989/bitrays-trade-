@@ -182,6 +182,7 @@ export const unifiedExitCommands = sqliteTable("unified_exit_commands",{
 ]);
 
 export const strategyLiveJobs = sqliteTable("strategy_live_jobs",{
+ managementJson:text("management_json"),managementDue:integer("management_due").notNull().default(0),managementToken:text("management_token"),
  signalId:text("signal_id").primaryKey(),strategyId:integer("strategy_id").notNull().references(()=>strategies.id),
  ownerEmail:text("owner_email").notNull(),accountId:text("account_id").notNull(),symbol:text("symbol").notNull(),
  configVersion:integer("config_version").notNull(),deskPlanId:text("desk_plan_id").notNull().unique(),

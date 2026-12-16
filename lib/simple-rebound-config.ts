@@ -10,6 +10,14 @@ export const SIMPLE_REBOUND_CONFIG = Object.freeze({
   entryDirection: "LONG_ONLY" as const,
 });
 
+// Old exports remain for frozen v1 snapshots and their already-open positions.
+export const QUICK_THREE_MINUTE_CONFIG=Object.freeze({model:"QUICK_TREND_15M",triggerKind:"SIMPLE_REBOUND",interval:"15m",closedCandles:3,profitAfterSeconds:180,profitWindowSeconds:900,direction:"TREND",symbolSelection:"MANUAL"});
+export function isQuickThreeMinuteConfig(value:unknown){
+  if(!value||typeof value!=="object")return false;
+  const p=value as Record<string,unknown>;
+  return Object.entries(QUICK_THREE_MINUTE_CONFIG).every(([k,v])=>p[k]===v);
+}
+
 export function validateSimpleReboundConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const input = value as Record<string, unknown>;

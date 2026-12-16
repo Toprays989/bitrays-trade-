@@ -172,6 +172,10 @@ async function run(row: Row) {
     const c = await authorize(row.owner, p, row.credential_iv, false);
     delete s.error;
     if(p.strategy){
+      if(p.strategy.exitPolicy){
+        const costs=await db.prepare("SELECT management_json FROM strategy_live_jobs WHERE desk_plan_id=?").bind(row.id).first<{management_json:string|null}>();
+        s.strategyCosts=costs?.management_json?JSON.parse(costs.management_json):undefined;
+      }
       if(s.ticket&&!s.ticket.close&&!(await strategyEntryAllowed(db,row.owner,p)))s.ticket.cancel=true;
       const risk=await db.prepare("SELECT a.equity,a.opening_equity,a.peak_equity,a.seen,t.daily_loss_limit_percent FROM strategy_live_account_snapshots a JOIN trading_accounts t ON t.owner_email=a.owner_email AND t.account_id=a.account_id WHERE a.owner_email=? AND a.account_id=?").bind(row.owner,p.accountId).first<{equity:number;opening_equity:number;peak_equity:number;seen:number;daily_loss_limit_percent:number}>();
       if(s.leg&&risk&&Date.now()-risk.seen<30000&&(Math.max(risk.opening_equity,risk.peak_equity)-risk.equity)/Math.max(risk.opening_equity,risk.peak_equity)*100>=risk.daily_loss_limit_percent){s.forceClose=true;s.forceCloseReason="ACCOUNT_DRAWDOWN";}

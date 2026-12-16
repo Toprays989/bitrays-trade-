@@ -299,7 +299,7 @@ export function strategyTypeLabel(
   config?: Record<string, unknown>,
 ) {
   if (type === "SENTINEL") return "NEXUS 哨兵 · 仅观察";
-  if (type === "SIMPLE_REBOUND") return "Simple Rebound · 独立反弹";
+  if (type === "SIMPLE_REBOUND") return "3分钟策略";
   if (strategyPluginId(config) === "FIXED_CONTRACT_INTRADAY")
     return "NEXUS 大脑 · 固定合约日内";
   const probabilityPolicy = config?.probabilityPolicy;

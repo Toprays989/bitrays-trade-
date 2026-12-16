@@ -77,6 +77,7 @@ import { strategyEntryFundingConfigurationError } from "../../../../lib/strategy
 import {
   SIMPLE_REBOUND_CONFIG,
   validateSimpleReboundConfig,
+  QUICK_THREE_MINUTE_CONFIG,isQuickThreeMinuteConfig,
 } from "../../../../lib/simple-rebound-config";
 
 export async function GET(request: Request) {
@@ -479,10 +480,11 @@ export async function POST(request: Request) {
   if (!tradingAccount?.isActive) return Response.json({ error: "策略运行账户不存在或已停用" }, { status: 409 });
   if (tradingAccount.accountType === "MAIN") return Response.json({ error: "主账户不参与交易策略，请选择子账户" }, { status: 403 });
   if (effectiveStrategyType === "SIMPLE_REBOUND") {
-    if (payload.config !== undefined && !validateSimpleReboundConfig(payload.config))
+    if (payload.config !== undefined && !validateSimpleReboundConfig(payload.config)&&!isQuickThreeMinuteConfig(payload.config))
       return Response.json({ error: "Simple Rebound 配置必须使用固定策略参数" }, { status: 400 });
-    storedConfig = { ...SIMPLE_REBOUND_CONFIG, triggerKind: "SIMPLE_REBOUND" };
-    storedScope = "TOP_VOLUME_30";
+    const quick=isQuickThreeMinuteConfig(payload.config);
+    storedConfig = quick?{...QUICK_THREE_MINUTE_CONFIG}:{ ...SIMPLE_REBOUND_CONFIG, triggerKind: "SIMPLE_REBOUND" };
+    storedScope = quick?"MANUAL_SELECTION":"TOP_VOLUME_30";
   } else if (["LIQ_CHASE", "SENTINEL"].includes(effectiveStrategyType)) {
     const resolved = resolveLiquidationTrendConfig(payload.config);
     if (!resolved.config)
@@ -820,13 +822,14 @@ export async function PATCH(request: Request) {
       );
     if (current.strategyType === "SIMPLE_REBOUND") {
       const fixedConfig = safeParse(current.draftConfigJson);
-      if (!validateSimpleReboundConfig(fixedConfig))
+      if (!validateSimpleReboundConfig(fixedConfig)&&!isQuickThreeMinuteConfig(fixedConfig))
         return Response.json(
           { error: "Simple Rebound 草稿必须使用固定策略参数" },
           { status: 409 },
         );
       const now = new Date();
-      const normalizedDraftConfig = JSON.stringify({
+      const quick=isQuickThreeMinuteConfig(fixedConfig),scope=quick?"MANUAL_SELECTION":"TOP_VOLUME_30";
+      const normalizedDraftConfig = JSON.stringify(quick?QUICK_THREE_MINUTE_CONFIG:{
         ...SIMPLE_REBOUND_CONFIG,
         triggerKind: "SIMPLE_REBOUND",
       });
@@ -845,7 +848,7 @@ export async function PATCH(request: Request) {
           .update(strategyConfigVersions)
           .set({
             lifecycle: "PUBLISHED",
-            symbolScope: "TOP_VOLUME_30",
+            symbolScope: scope,
             configJson: normalizedDraftConfig,
           })
           .where(eq(strategyConfigVersions.id, draftSnapshot.id)),
@@ -856,7 +859,7 @@ export async function PATCH(request: Request) {
             name: current.draftName,
             strategyType: "SIMPLE_REBOUND",
             brainTemplate: NEXUS_PRODUCTION_BRAIN_TEMPLATE,
-            symbolScope: "TOP_VOLUME_30",
+            symbolScope: scope,
             configJson: normalizedDraftConfig,
             configVersion: current.draftVersion,
             publishedVersion: current.draftVersion,
@@ -1296,7 +1299,7 @@ export async function PATCH(request: Request) {
   if (payload.status === "RUNNING") {
     if (current.strategyType === "SIMPLE_REBOUND")
       return Response.json(
-        { error: "Simple Rebound 独立运行器尚未启用，请先完成本地验证" },
+        { error: "请在统一策略执行面板选择PAPER或LIVE账户并启动，此入口不启用3分钟策略" },
         { status: 409 },
       );
     const [account] = await db.select().from(tradingAccounts).where(and(eq(tradingAccounts.ownerEmail, user.email), eq(tradingAccounts.accountId, current.accountId))).limit(1);

@@ -1,3 +1,5 @@
+// Frozen v1 compatibility. New entries use quick-three-minute.ts after explicit
+// rule publication and binding save; existing v1 bindings retain their policy.
 export type SimpleThreeMinuteEntryInput = Readonly<{
   markPrices: readonly number[];
   oneMinuteCandles: readonly Readonly<{ open: number; close: number }>[];

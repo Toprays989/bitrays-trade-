@@ -11,18 +11,20 @@ import {liveTradingAllowedByServer} from "../../../../lib/live-trading-control";
 import {isSecureCredentialRequest} from "../../../../lib/credential-vault";
 import {parseLiveStrategyPolicy,liveStrategyConfirmation} from "../../../../lib/strategy-live-policy";
 import {strategyLiveContext} from "../../../../lib/strategy-live-context";
+import {getBinanceLiveContractUniverse} from "../../../../lib/binance-usdm-live";
+import {QUICK_TREND_MODEL} from "../../../../lib/quick-three-minute";
 export const dynamic="force-dynamic";
 
 export async function GET(request:Request){
   const user=await requirePermission(request,"trade:dashboard:view");if(isResponse(user))return user;
   const [strategies,bindings,accounts,exits,liveRows,serverAllowed,jobs]=await Promise.all([
-    env.DB.prepare("SELECT id,name,strategy_type,published_version,status FROM strategies WHERE owner_email=? AND strategy_type='SIMPLE_REBOUND' AND status<>'ARCHIVED'").bind(user.email).all(),
+    env.DB.prepare("SELECT id,name,strategy_type,published_version,status,json_extract(config_json,'$.model') AS model FROM strategies WHERE owner_email=? AND strategy_type='SIMPLE_REBOUND' AND status<>'ARCHIVED'").bind(user.email).all(),
     env.DB.prepare("SELECT * FROM strategy_execution_bindings WHERE owner_email=?").bind(user.email).all(),
     env.DB.prepare("SELECT account_id,name,max_open_positions,max_entry_notional_usdt,max_gross_notional_usdt FROM paper_accounts WHERE owner_email=? AND status='ACTIVE'").bind(user.email).all(),
     env.DB.prepare("SELECT symbol,position_side,request_id,status,requested_quantity,filled_quantity,updated_at FROM unified_exit_commands WHERE json_valid(account_key) AND json_extract(account_key,'$[1]')=? AND status IN ('SUBMITTING','UNKNOWN','PARTIAL') ORDER BY updated_at DESC LIMIT 50").bind(user.email).all(),
     getDb().select({a:tradingAccounts,c:exchangeCredentials}).from(tradingAccounts).innerJoin(exchangeCredentials,and(eq(exchangeCredentials.ownerEmail,tradingAccounts.ownerEmail),eq(exchangeCredentials.accountId,tradingAccounts.accountId))).where(and(eq(tradingAccounts.ownerEmail,user.email),eq(tradingAccounts.exchange,"BINANCE_USDM"),eq(tradingAccounts.accountType,"STRATEGY"))),
     liveTradingAllowedByServer(),
-    env.DB.prepare("SELECT j.strategy_id,j.desk_plan_id,j.symbol,j.config_version,j.created_at,j.settlement_state,j.settlement_json,j.last_error,d.active,d.state FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.owner_email=? ORDER BY j.created_at DESC LIMIT 50").bind(user.email).all(),
+    env.DB.prepare("SELECT j.strategy_id,j.desk_plan_id,j.symbol,j.config_version,j.created_at,j.settlement_state,j.settlement_json,j.last_error,d.active,d.state,json_extract(d.config,'$.strategy.exitPolicy.model') AS model FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.owner_email=? ORDER BY j.created_at DESC LIMIT 50").bind(user.email).all(),
   ]);
   const secure=isSecureCredentialRequest(request);
   const liveAccounts=liveRows.map(({a,c})=>{
@@ -40,7 +42,7 @@ export async function PATCH(request:Request){
     const body=await request.json() as Record<string,unknown>;
     const id=Number(body.strategyId);
     tradingAssert(Number.isSafeInteger(id)&&id>0,"策略编号无效");
-    const strategy=await env.DB.prepare("SELECT id,published_version,status FROM strategies WHERE id=? AND owner_email=? AND strategy_type='SIMPLE_REBOUND'").bind(id,user.email).first<{id:number;published_version:number;status:string}>();
+    const strategy=await env.DB.prepare("SELECT id,published_version,status,config_json FROM strategies WHERE id=? AND owner_email=? AND strategy_type='SIMPLE_REBOUND'").bind(id,user.email).first<{id:number;published_version:number;status:string;config_json:string}>();
     tradingAssert(strategy&&strategy.status!=="ARCHIVED","策略不存在或已归档");
     const prior=await env.DB.prepare("SELECT * FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=?").bind(id,user.email).first<{revision:number;environment:string;account_id:string;config_version:number;policy_json:string;enabled:number}>();
     if(prior)tradingAssert(Number(body.revision)===prior.revision,"执行配置已被修改，请刷新后重试");
@@ -55,6 +57,12 @@ export async function PATCH(request:Request){
     const account=body.environment==="PAPER"?String(body.accountId??"").trim().toUpperCase():String(body.accountId??"").trim();
     const environment=validateExecutionBinding(body.environment,account);
     const policy=environment==="LIVE"?parseLiveStrategyPolicy(body.policy):parseStrategyRiskPolicy(body.policy);
+    const publishedModel=JSON.parse(strategy.config_json).model;
+    tradingAssert((policy.model===QUICK_TREND_MODEL)===(publishedModel===QUICK_TREND_MODEL),"执行模型与已发布策略不一致，请先在策略配置中发布3分钟趋势快单新版本");
+    if(policy.model===QUICK_TREND_MODEL){
+      const catalog=new Set((await getBinanceLiveContractUniverse()).map(c=>c.symbol));
+      tradingAssert(policy.allowedSymbols.every(s=>catalog.has(s)),"所选合约已停用或不在系统币安合约列表中");
+    }
     const liveLeg=await env.DB.prepare("SELECT id FROM simple_rebound_slots WHERE strategy_id=? AND owner_email=? UNION ALL SELECT p.id FROM live_positions p JOIN strategy_execution_traces t ON t.position_id=CAST(p.id AS TEXT) AND t.owner_email=p.owner_email WHERE t.strategy_id=? AND p.owner_email=? AND p.status IN ('OPEN','EXECUTION_UNKNOWN') LIMIT 1").bind(id,user.email,id,user.email).first();
     tradingAssert(!liveLeg,"策略仍有实盘仓位或席位，必须先由原管理器完成退出，不能切换执行绑定");
     if(environment==="PAPER"){
@@ -67,6 +75,7 @@ export async function PATCH(request:Request){
     const held=await env.DB.prepare("SELECT id FROM paper_positions WHERE owner_email=? AND manager_key=? AND status='OPEN' UNION ALL SELECT id FROM paper_orders WHERE owner_email=? AND manager_key=? AND status='NEW' LIMIT 1").bind(user.email,`STRATEGY:${id}`,user.email,`STRATEGY:${id}`).first();
     if(held&&prior)tradingAssert(prior.account_id===account&&prior.environment===environment&&prior.config_version===strategy.published_version&&prior.policy_json===JSON.stringify(policy),"仍有仓位或挂单，必须沿用已冻结的账户、版本和保护参数");
     if(body.action==="START"){
+      if(policy.model===QUICK_TREND_MODEL)tradingAssert(strategy.published_version>0&&["READY","PAUSED","RUNNING"].includes(strategy.status),"请先发布3分钟趋势快单规则，再启动自动下单");
       const trader=await requirePermission(request,"trade:manual:create");if(isResponse(trader))return trader;
       if(environment==="LIVE"){
         tradingAssert(["READY","PAUSED","RUNNING"].includes(strategy.status)&&strategy.published_version>0,"请先发布策略配置，草稿、退出中或异常策略不能实盘启动");

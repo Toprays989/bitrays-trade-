@@ -39,6 +39,43 @@ import {
   sharedKlineRequestPlan,
 } from "./binance-shared-kline-cache.mjs";
 import { createMarkPriceHistory } from "./mark-price-history.mjs";
+import { StrategyKlineCache } from "./strategy-kline-cache.mjs";
+
+const strategyKlines=new StrategyKlineCache();
+let strategyKlineSocket=null,strategyKlineSubscribed=new Set(),strategyKlineSeedBusy=false,strategyKlineSequence=0,strategyKlineRetryAt=0;
+function maintainStrategyKlines(){
+  strategyKlines.prune();
+  if(!strategyKlines.entries.size){const old=strategyKlineSocket;strategyKlineSocket=null;strategyKlineSubscribed.clear();old?.close();return;}
+  if(!strategyKlineSocket&&Date.now()>=strategyKlineRetryAt){
+    const socket=new WebSocket("wss://fstream.binance.com/market/stream");strategyKlineSocket=socket;
+    socket.addEventListener("message",event=>{
+      if(strategyKlineSocket!==socket)return;
+      try{const msg=JSON.parse(String(event.data)),k=(msg.data??msg).k;if(k?.i!=="15m")return;strategyKlines.ingest(k.s,[[k.t,k.o,k.h,k.l,k.c,k.v,k.T]],{websocket:true,closed:k.x});}catch{/* ignore malformed frame */}
+    });
+    const retire=()=>{if(strategyKlineSocket!==socket)return;strategyKlineSocket=null;strategyKlineSubscribed.clear();strategyKlineRetryAt=Date.now()+5000;};
+    socket.addEventListener("close",retire);socket.addEventListener("error",retire);
+  }
+  if(strategyKlineSocket?.readyState===WebSocket.OPEN){
+    const send=(method,symbols)=>{if(symbols.length)strategyKlineSocket.send(JSON.stringify({method,params:symbols.map(s=>`${s.toLowerCase()}@kline_15m`),id:++strategyKlineSequence}));};
+    const wanted=new Set(strategyKlines.entries.keys());
+    send("UNSUBSCRIBE",[...strategyKlineSubscribed].filter(s=>!wanted.has(s)));
+    send("SUBSCRIBE",[...wanted].filter(s=>!strategyKlineSubscribed.has(s)));strategyKlineSubscribed=wanted;
+  }
+  // Central market service warmup only: one bounded history load per symbol,
+  // then actual exchange candles stream into the shared cache. Scanners read only.
+  if(!strategyKlineSeedBusy){
+    const now=Date.now(),boundary=Math.floor(now/900000)*900000;
+    const next=[...strategyKlines.entries].find(([,e])=>e.seedDue<=now&&(!e.seeded||(now-boundary>5000&&[1,2,3].some(i=>!e.rows.get(boundary-i*900000)?.closed))));
+    if(next){const [symbol,e]=next;strategyKlineSeedBusy=true;e.seedDue=now+60000;
+      const params=new URLSearchParams({symbol,interval:"15m",limit:"4"});
+      fetchPayload("live",`/fapi/v1/klines?${params}`,"GET",{accept:"application/json"},"/fapi/v1/klines",params).then(payload=>{
+        if(payload.status<200||payload.status>=300)return;
+        const rows=JSON.parse(payload.body.toString("utf8"));if(!Array.isArray(rows))return;
+        strategyKlines.ingest(symbol,rows);e.seeded=true;
+      }).catch(()=>{}).finally(()=>{strategyKlineSeedBusy=false;});
+    }
+  }
+}
 
 const TARGETS = {
   live: "https://fapi.binance.com",
@@ -1908,6 +1945,13 @@ async function forward(request, response) {
       return json(response, 200, { ok: true, websocketConnected: marketSocket?.readyState === WebSocket.OPEN, marketAgeMs: marketLastMessageAt ? Date.now() - marketLastMessageAt : null });
     if (incoming.pathname === "/metrics") return json(response, 200, metricsPayload());
     if (incoming.pathname === "/market/mark-prices") return handleMarkPrices(incoming, response);
+    if (incoming.pathname === "/market/strategy-klines") {
+      const symbols=[...new Set((incoming.searchParams.get("symbols")||"").split(",").filter(Boolean))];
+      if(!symbols.length||symbols.length>100||symbols.some(s=>!/^[A-Z0-9]{2,25}USDT$/.test(s)))return json(response,400,{error:"请选择有效的合约"});
+      try{strategyKlines.watch(symbols);maintainStrategyKlines();}catch{return json(response,503,{error:"系统K线缓存订阅暂不可用"});}
+      recordStat("GET","/market/strategy-klines","cacheServed");
+      return json(response,200,{rows:symbols.map(s=>strategyKlines.read(s)),source:"SYSTEM_15M_KLINE_WEBSOCKET"});
+    }
     if (incoming.pathname === "/market/volatility") return handleMarketVolatility(incoming, response);
     if (incoming.pathname === "/market/global-liquidations")
       return await handleGlobalLiquidations(response);
@@ -2047,6 +2091,7 @@ connectMarketStream();
 connectBookStream();
 connectSpotKlineStream();
 setInterval(() => monitorWebSocketFreshness(), 1_000);
+setInterval(() => {try{maintainStrategyKlines();}catch{/* retry next shared service tick */}}, 2_000).unref();
 ensureExchangeInfo().catch(() => {});
 setInterval(() => flushLiquidations(), 250).unref();
 setInterval(() => syncBookSubscriptions(), 5_000).unref();

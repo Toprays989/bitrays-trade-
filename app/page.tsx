@@ -14,7 +14,9 @@ import {
 } from "../lib/order-quantity";
 import { buildRiskGrid } from "../lib/risk-grid";
 import { buildManualOrderRiskAdvisory } from "../lib/manual-order-risk-advisory";
-import { SIMPLE_REBOUND_CONFIG } from "../lib/simple-rebound-config";
+import { QUICK_THREE_MINUTE_CONFIG } from "../lib/simple-rebound-config";
+import {QuickStrategyDialog} from "./components/quick-strategy-dialog";
+import {QuickStrategyVersions} from "./components/quick-strategy-versions";
 import {
   hasCompleteNetProfitPath,
   strategyPayoffProfile,
@@ -3333,11 +3335,11 @@ function WorkspacePage({
       setToast("请先填写策略名称");
       return;
     }
-    if (!strategyNetProfitPathReady) {
+    if (strategyTypeDraft!=="SIMPLE_REBOUND"&&!strategyNetProfitPathReady) {
       setToast("分批止盈必须覆盖全部仓位，并形成手续费后的有效净获利路径");
       return;
     }
-    if (!strategyFundingConfigurationReady) {
+    if (strategyTypeDraft!=="SIMPLE_REBOUND"&&!strategyFundingConfigurationReady) {
       setToast("当前最低名义价值超过保证金额度与杠杆能够支持的上限，请先调整资金参数");
       return;
     }
@@ -3349,7 +3351,7 @@ function WorkspacePage({
           configuredStrategy
         : null;
       const configPayload = strategyTypeDraft === "SIMPLE_REBOUND"
-        ? { ...SIMPLE_REBOUND_CONFIG, triggerKind: "SIMPLE_REBOUND" as const }
+        ? { ...QUICK_THREE_MINUTE_CONFIG }
         : {
             ...strategyConfig,
             accountId: undefined,
@@ -3372,7 +3374,7 @@ function WorkspacePage({
           strategyType: latestConfiguredStrategy?.strategyType ?? strategyTypeDraft,
           symbolScope:
             strategyTypeDraft === "SIMPLE_REBOUND"
-              ? "TOP_VOLUME_30"
+              ? "MANUAL_SELECTION"
               : strategyConfig.selectedSymbols.join(",") || "POOL",
           config: configPayload,
           acceptedSuggestionIds: latestConfiguredStrategy
@@ -3828,6 +3830,7 @@ function WorkspacePage({
     openConfig = false,
   ) {
     const nextConfig = strategyEditorConfig(strategy);
+    setStrategyTypeDraft(strategy.strategyType==="SIMPLE_REBOUND"?"SIMPLE_REBOUND":"LIQ_CHASE");
     setCreatingStrategy(false);
     setConfiguredStrategy(strategy);
     setAcceptedStrategySuggestionIds([]);
@@ -3897,7 +3900,7 @@ function WorkspacePage({
     setCreatingStrategy(true);
     setConfiguredStrategy(null);
     setAcceptedStrategySuggestionIds([]);
-    const account = tradingAccounts.find((item) => item.isActive) ?? null;
+    const account = tradingAccounts.find((item) => item.isActive&&item.exchange==="BINANCE_USDM"&&item.accountType==="STRATEGY") ?? tradingAccounts.find(item=>item.isActive&&item.accountType==="STRATEGY") ?? null;
     setStrategyConfig(
       defaultLiquidationStrategyConfig(
         account?.accountId ?? "bys-main",
@@ -5298,7 +5301,7 @@ function WorkspacePage({
                 onClick={beginNewSimpleReboundStrategy}
                 disabled={!can("trade:strategy:edit")}
               >
-                ＋ 新建3分钟反弹策略
+                ＋ 新建3分钟趋势快单
               </button>
             </div>
           </div>
@@ -5347,7 +5350,7 @@ function WorkspacePage({
                       {strategy.accountId} · {tradingAccountNames[strategy.accountId] ?? "历史账户"}
                     </small>
                   </div>
-                  <label className="switch">
+                  {strategy.strategyType==="SIMPLE_REBOUND"?<a href="#unified-strategy-execution">执行设置</a>:                  <label className="switch">
                     <input
                       type="checkbox"
                       aria-label={`${strategy.name} · 策略运行开关`}
@@ -5365,7 +5368,7 @@ function WorkspacePage({
                       }
                     />
                     <i></i>
-                  </label>
+                  </label>}
                 </div>
                 <div className="strategy-kpis">
                   <span>
@@ -5409,7 +5412,7 @@ function WorkspacePage({
                             : "muted"
                       }
                     >
-                      {strategy.status === "RUNNING"
+                      {strategy.strategyType==="SIMPLE_REBOUND"?"启停见统一执行":strategy.status === "RUNNING"
                         ? "运行中"
                         : strategy.status === "PAUSED"
                           ? "已暂停"
@@ -5418,7 +5421,7 @@ function WorkspacePage({
                             : "待配置"}
                     </b>
                   </span>
-                  {strategyFundingById.has(strategy.id) && (
+                  {strategy.strategyType!=="SIMPLE_REBOUND"&&strategyFundingById.has(strategy.id) && (
                     <span>
                       资金
                       <b
@@ -5445,6 +5448,7 @@ function WorkspacePage({
                       </span>
                     )}
                   </button>
+                  {strategy.strategyType!=="SIMPLE_REBOUND"&&<>
                   <button onClick={() => void openStrategyExecutionLog(strategy)}>
                     日志
                   </button>
@@ -5460,6 +5464,7 @@ function WorkspacePage({
                       </span>
                     )}
                   </button>
+                  </>}
                   <button
                     className="danger-btn"
                     disabled={!can("trade:strategy:edit") || automationBusy}
@@ -6850,7 +6855,7 @@ function WorkspacePage({
             )}
           </section>
         )}
-        {active === "auto" && (
+        {active === "auto" && configuredStrategy?.strategyType!=="SIMPLE_REBOUND" && (
           <section className="panel strategy-account-bar">
             <div>
               <b>策略运行子账户</b>
@@ -6932,7 +6937,7 @@ function WorkspacePage({
         )}
         {active === "auto" && (
           <>
-            <section className="panel strategy-runtime-toolbar">
+            {configuredStrategy?.strategyType!=="SIMPLE_REBOUND"&&            <section className="panel strategy-runtime-toolbar">
               <div className="strategy-runtime-summary">
                 <b>{configuredStrategy?.name ?? "尚未选择策略"}</b>
                 <span>
@@ -7036,8 +7041,8 @@ function WorkspacePage({
                     ))}
                 </div>
               )}
-            </section>
-            {showStrategyConfig && (
+            </section>}
+            {showStrategyConfig && (strategyTypeDraft==="SIMPLE_REBOUND"?<QuickStrategyDialog name={strategyConfig.name} creating={creatingStrategy} busy={automationBusy} saving={savingStrategy} onName={name=>setStrategyConfig({...strategyConfig,name})} onClose={closeStrategyConfigDialog} onSave={publish=>void saveConfiguredStrategy(publish)} />:
               <div
                 className="modal-backdrop"
                 role="dialog"
@@ -7048,36 +7053,16 @@ function WorkspacePage({
                   <div className="config-title">
                     <div>
                       <h2 id="strategy-config-title">
-                        {creatingStrategy
-                          ? strategyTypeDraft === "SIMPLE_REBOUND"
-                            ? "新建3分钟独立反弹策略"
-                            : "新建策略"
-                          : "修改策略"}
+                        {creatingStrategy ? "新建策略" : "修改策略"}
                       </h2>
                       <p>
-                        {strategyTypeDraft === "SIMPLE_REBOUND"
-                          ? "独立规则、独立运行入口；保存草稿不影响实盘"
-                          : "做多、做空、双向共用同一模板；保存草稿不影响实盘，发布后新订单生效"}
+                        做多、做空、双向共用同一模板；保存草稿不影响实盘，发布后新订单生效
                       </p>
                     </div>
                     <button aria-label="关闭策略参数弹窗" disabled={automationBusy} onClick={closeStrategyConfigDialog}>
                       ×
                     </button>
                   </div>
-                  {creatingStrategy && strategyTypeDraft === "SIMPLE_REBOUND" && (
-                    <div className="config-safety strategy-scope-summary">
-                      <b>独立策略：Simple Rebound · 独立反弹</b>
-                      <span>
-                        仅使用共享行情缓存、账户/合约校验与统一执行基础设施；不读取旧策略的概率、学习样本、趋势、候选队列或冷却参数。
-                      </span>
-                      <span>
-                        固定规则：成交量前 30 → 2 秒连续下跌 10 次 → 1 分钟连续下跌 2–3 根 → 首次回升做多 → 最多 5 席位 → 3 分钟退出，继续恶化立即止损。
-                      </span>
-                      <span>
-                        固定参数：20 USDT / 5× 杠杆 / 180 秒持有窗口。保存时由服务端写入 SIMPLE_REBOUND 固定配置。
-                      </span>
-                    </div>
-                  )}
                   <nav className="strategy-config-step-tabs" aria-label="策略参数分组">
                     {[
                       { step: 1, label: "基础与合约" },
@@ -10262,7 +10247,7 @@ function WorkspacePage({
             )}
           </>
         )}
-        {configuredStrategy && (
+        {configuredStrategy && (configuredStrategy.strategyType==="SIMPLE_REBOUND"?<QuickStrategyVersions versions={currentStrategyVersions} current={configuredStrategy.publishedVersion??configuredStrategy.configVersion} onMetadata={openVersionMetadataEditor} onRollback={setRollbackVersionTarget} />:
           <section className="panel control-panel strategy-version-history">
             <div className="panel-head">
               <div>
@@ -10554,7 +10539,7 @@ function WorkspacePage({
             </div>
           </div>
         )}
-        {configuredStrategy && currentStrategyVersions.length > 0 && (
+        {configuredStrategy && configuredStrategy.strategyType!=="SIMPLE_REBOUND" && currentStrategyVersions.length > 0 && (
           <section className="panel control-panel strategy-version-compare">
             <div className="panel-head">
               <div>

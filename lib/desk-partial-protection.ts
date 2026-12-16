@@ -17,7 +17,7 @@ export async function protectPartialPosition(input: {
   if (!entry || entry.close) return;
   if (state.protectionTicket) {
     const ticket = state.protectionTicket;
-    const stopPending = state.forceClose || state.leg?.stopStarted || ticket.key === "STOP" || ticket.key==="STRATEGY_EXIT";
+    const stopPending = state.forceClose || state.leg?.stopStarted || ["STOP","STRATEGY_EXIT","STRUCTURE_INVALID"].includes(ticket.key);
     const report = await input.lookup(ticket);
     if (report.id) ticket.exchangeId = report.id;
     state.ticket = ticket;
@@ -34,7 +34,7 @@ export async function protectPartialPosition(input: {
   if (!state.leg) return;
   const ticket = nextTicket(plan, { ...state, ticket: undefined, done: false }, rule);
   if (!ticket?.close) return;
-  if (ticket.key === "STOP"||ticket.key==="STRATEGY_EXIT") {
+  if (["STOP","STRATEGY_EXIT","STRUCTURE_INVALID"].includes(ticket.key)) {
     state.leg.stopStarted = true;
     state.forceClose = true;
   }

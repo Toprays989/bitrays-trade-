@@ -1,6 +1,7 @@
 import { closePaper,executePaper,changePaper,type PaperDb } from "./paper-ledger.ts";
 import { type PaperPosition,type PaperDirection } from "./paper-execution-model.ts";
 import { decideManagedExit } from "./unified-trading-policy.ts";
+import {QUICK_TREND_MODEL} from "./quick-three-minute.ts";
 
 export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Promise<Map<string,number>>,owner?:string){
   const pending=(await db.prepare(`SELECT o.*,a.account_id FROM paper_orders o JOIN paper_accounts a ON a.id=o.paper_account_id WHERE o.status='NEW' AND a.status='ACTIVE' AND (? IS NULL OR o.owner_email=?) ORDER BY o.updated_at,o.id LIMIT 100`).bind(owner??null,owner??null).all<{
@@ -12,7 +13,17 @@ export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Pro
   for(const p of open){
     const price=marks.get(p.symbol);
     if(!price){errors++;continue;}
-    try{const reason=decideManagedExit(p,price);if(reason){await closePaper(db,p.owner_email,p.id,price,reason,`AUTO-${p.id}-${p.revision}-${reason}`,p.revision);closed++;}}
+    try{
+      let costs;
+      if(JSON.parse(p.exit_policy_json).model===QUICK_TREND_MODEL){
+        const entry=await db.prepare("SELECT COALESCE(SUM(o.fee_usdt),0) fees,COALESCE(SUM(o.filled_quantity),0) quantity FROM paper_orders o WHERE o.position_id=? AND o.direction=? AND o.status='FILLED' AND o.exit_reason IS NULL").bind(p.id,p.direction).first<{fees:number;quantity:number}>();
+        const a=await db.prepare("SELECT fee_rate_bps FROM paper_accounts WHERE owner_email=? AND account_id=?").bind(p.owner_email,p.account_id).first<{fee_rate_bps:number}>();
+        const policy=JSON.parse(p.exit_policy_json);policy.exitFeeBps=Math.max(policy.exitFeeBps,a?.fee_rate_bps??0);
+        p.exit_policy_json=JSON.stringify(policy);
+        costs={known:!!entry&&entry.quantity>0,entryFeesUsdt:entry?entry.fees*p.quantity/entry.quantity:0,fundingUsdt:0,quantity:p.quantity,observedAt:Date.now()};
+      }
+      const reason=decideManagedExit(p,price,Date.now(),costs);if(reason){await closePaper(db,p.owner_email,p.id,price,reason,`AUTO-${p.id}-${p.revision}-${reason}`,p.revision);closed++;}
+    }
     catch{
       const current=await db.prepare("SELECT status,revision FROM paper_positions WHERE id=?").bind(p.id).first<{status:string;revision:number}>();
       if(current?.status==="OPEN"&&current.revision===p.revision)errors++;
