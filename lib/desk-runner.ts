@@ -289,32 +289,9 @@ async function run(row: Row) {
           await save(row, s, 2000);
           return;
         }
-        if (!ticket.close) {
-          const now = Date.now();
-          const reservation = await db
-            .prepare(
-              `INSERT INTO desk_reservations(client_id,owner,account,created,notional)
-            SELECT ?,?,?,?,? WHERE ? + COALESCE((SELECT SUM(notional) FROM desk_reservations
-            WHERE owner=? AND account=? AND created>=?),0)<=?`,
-            )
-            .bind(
-              ticket.id,
-              row.owner,
-              p.accountId,
-              now,
-              p.cap,
-              p.cap,
-              row.owner,
-              p.accountId,
-              now - 86400000,
-              c.maxDailyNotionalUsdt,
-            )
-            .run();
-          if (!reservation.meta.changes) {
-            delete s.ticket;
-            throw new Error("超过账户滚动日限额");
-          }
-        }
+        // Current exposure and wallet reservations are checked before this point.
+        // Historical turnover is not an opening budget: do not read or append
+        // the legacy rolling-day desk_reservations ledger here.
         if (ticket.key === "ADD" && Date.now() - ticket.sent > 15000) {
           delete s.ticket;
           throw new Error("加仓核验超时，未提交");
