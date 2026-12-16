@@ -52,7 +52,8 @@ export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Pro
     // A preceding protective exit may already have cancelled this order.
     if(!await db.prepare("SELECT id FROM paper_orders WHERE id=? AND status='NEW'").bind(o.id).first())continue;
     try{
-      const binding=o.manager_key==="MANUAL"?null:await db.prepare("SELECT revision FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='PAPER' AND enabled=1 AND config_version=? AND EXISTS(SELECT 1 FROM json_each(policy_json,'$.allowedSymbols') WHERE value=?) AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')").bind(o.strategy_id,o.owner_email,o.account_id,o.config_version,o.symbol).first<{revision:number}>();
+      const frozenRevision=JSON.parse(o.exit_policy_json).entryBindingRevision;
+      const binding=o.manager_key==="MANUAL"?null:await db.prepare("SELECT revision FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='PAPER' AND enabled=1 AND config_version=? AND revision=? AND EXISTS(SELECT 1 FROM json_each(policy_json,'$.allowedSymbols') WHERE value=?) AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')").bind(o.strategy_id,o.owner_email,o.account_id,o.config_version,Number.isInteger(frozenRevision)?frozenRevision:null,o.symbol).first<{revision:number}>();
       if(o.manager_key!=="MANUAL"&&!binding){await changePaper(db,o.owner_email,"CANCEL_ORDER",o.id,`PAUSED-LIMIT-${o.id}`);continue;}
       const price=marks.get(o.symbol);
       if(!price){errors++;continue;}

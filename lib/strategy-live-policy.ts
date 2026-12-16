@@ -27,7 +27,7 @@ export function buildStrategyDeskPlan(input:{strategyId:number;bindingRevision:n
   tradingAssert(now-input.signalAt>=-2000&&now-input.signalAt<=5000&&now-rule.time>=-2000&&now-rule.time<=5000,"策略信号或缓存行情已过期");
   tradingAssert(policy.allowedSymbols.includes(rule.symbol),"品种不在策略允许范围");
   if(policy.model===QUICK_TREND_MODEL)tradingAssert(input.signal&&input.signal.symbol===rule.symbol&&(input.signal.direction==="LONG"?rule.price>input.signal.structurePrice:rule.price<input.signal.structurePrice),"快单方向或结构保护无效");
-  const quantity=strategyEntryQuantity(policy.orderNotionalUsdt,rule.price,{quantityStep:rule.step,minOrderQty:rule.minimum,minNotionalUsdt:rule.notional},policy.sizingMode);
+  const quantity=strategyEntryQuantity(policy.orderNotionalUsdt,rule.price,{quantityStep:rule.step,minOrderQty:rule.minimum,minNotionalUsdt:rule.notional},policy.sizingMode,policy.minimumOrderMultiplier);
   const band={enabled:false,low:0,high:0,minShift:0,maxShift:0};
   const cap=policy.sizingMode==="EXCHANGE_MINIMUM"?Math.min(policy.orderNotionalUsdt,policy.maxGrossNotionalUsdt,quantity*rule.price*1.01):policy.orderNotionalUsdt;
   tradingAssert(quantity*rule.price<=cap+1e-8,"最小合规订单超过策略名义敞口预算");

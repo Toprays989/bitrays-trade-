@@ -17,20 +17,28 @@ export async function updateStrategySymbols(db:PaperDb,input:{strategyId:number;
   return prior;
 }
 
-export async function saveStrategyBinding(db:PaperDb,input:{strategyId:number;owner:string;accountId:string;configVersion:number;policy:StrategyRiskPolicy;enabled:boolean;expectedRevision:number;environment?:TradingEnvironment}){
+export async function saveStrategyBinding(db:PaperDb,input:{strategyId:number;owner:string;accountId:string;configVersion:number;policy:StrategyRiskPolicy;enabled:boolean;expectedRevision:number;environment?:TradingEnvironment;futureEntriesOnly?:boolean}){
   const environment=validateExecutionBinding(input.environment??"PAPER",input.accountId);
   const policy=JSON.stringify(input.policy),now=Date.now();
-  // The no-position test must be in the write statement: a fill can commit after
-  // an API's preliminary read. The inverse race is stopped by the binding revision
-  // predicate in the atomic fill transaction.
+  // Same-account QUICK edits update only future entries. DESK/PAPER positions keep
+  // their own frozen policy and version. The atomic binding revision invalidates
+  // unsubmitted old signals; sent tickets still reconcile under their original plan.
   const result=await db.prepare(`INSERT INTO strategy_execution_bindings(strategy_id,owner_email,environment,account_id,enabled,config_version,policy_json,created_at,updated_at)
     SELECT ?,?,?,?,?,?,?,?,? FROM strategies WHERE id=? AND owner_email=? AND published_version=? AND status<>'ARCHIVED'
     ON CONFLICT(strategy_id) DO UPDATE SET environment=excluded.environment,account_id=excluded.account_id,enabled=excluded.enabled,config_version=excluded.config_version,policy_json=excluded.policy_json,revision=strategy_execution_bindings.revision+1,updated_at=excluded.updated_at
     WHERE strategy_execution_bindings.owner_email=excluded.owner_email AND strategy_execution_bindings.revision=?
     AND ((NOT EXISTS(SELECT 1 FROM paper_positions WHERE owner_email=? AND manager_key=? AND status='OPEN') AND NOT EXISTS(SELECT 1 FROM paper_orders WHERE owner_email=? AND manager_key=? AND status='NEW')
     AND NOT EXISTS(SELECT 1 FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.strategy_id=strategy_execution_bindings.strategy_id AND (d.active=1 OR json_extract(d.state,'$.leg') IS NOT NULL OR json_extract(d.state,'$.ticket') IS NOT NULL OR json_extract(d.state,'$.protectionTicket') IS NOT NULL)))
-    OR (strategy_execution_bindings.environment=excluded.environment AND strategy_execution_bindings.account_id=excluded.account_id AND strategy_execution_bindings.config_version=excluded.config_version AND strategy_execution_bindings.policy_json=excluded.policy_json))`)
-    .bind(input.strategyId,input.owner,environment,input.accountId,Number(input.enabled),input.configVersion,policy,now,now,input.strategyId,input.owner,input.configVersion,input.expectedRevision,input.owner,`STRATEGY:${input.strategyId}`,input.owner,`STRATEGY:${input.strategyId}`).run();
-  tradingAssert(result.meta.changes===1,"执行版本或仓位已变化，不能覆盖冻结配置，请刷新后重试");
+    OR (strategy_execution_bindings.environment=excluded.environment AND strategy_execution_bindings.account_id=excluded.account_id AND ((strategy_execution_bindings.config_version=excluded.config_version AND strategy_execution_bindings.policy_json=excluded.policy_json) OR
+      (?=1 AND json_extract(strategy_execution_bindings.policy_json,'$.model')='QUICK_TREND_15M' AND json_extract(excluded.policy_json,'$.model')='QUICK_TREND_15M'))))`)
+    .bind(input.strategyId,input.owner,environment,input.accountId,Number(input.enabled),input.configVersion,policy,now,now,input.strategyId,input.owner,input.configVersion,input.expectedRevision,input.owner,`STRATEGY:${input.strategyId}`,input.owner,`STRATEGY:${input.strategyId}`,Number(input.futureEntriesOnly===true)).run();
+  if(result.meta.changes!==1){
+    const current=await db.prepare('SELECT * FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=?').bind(input.strategyId,input.owner).first<StrategyBinding>();
+    tradingAssert(!current||current.revision===input.expectedRevision,'执行配置已在其他窗口变更，请关闭后重新打开配置');
+    if(current&&input.futureEntriesOnly){
+      tradingAssert(current.environment===environment&&current.account_id===input.accountId,'持仓或挂单期间不能切换账户或执行环境；请待原账户仓位退出后切换');
+    }
+    throw Error('执行版本或仓位已变化，不能覆盖冻结配置；请核对规则版本或待原仓位退出后修改');
+  }
   return await db.prepare("SELECT * FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=?").bind(input.strategyId,input.owner).first<StrategyBinding>();
 }

@@ -86,8 +86,9 @@ export async function PATCH(request:Request){
       tradingAssert(a,"Binance USDT 合约实盘子账户不存在");
     }
     const held=await env.DB.prepare("SELECT id FROM paper_positions WHERE owner_email=? AND manager_key=? AND status='OPEN' UNION ALL SELECT id FROM paper_orders WHERE owner_email=? AND manager_key=? AND status='NEW' LIMIT 1").bind(user.email,`STRATEGY:${id}`,user.email,`STRATEGY:${id}`).first();
-    if(held&&prior)tradingAssert(prior.account_id===account&&prior.environment===environment&&prior.config_version===strategy.published_version&&prior.policy_json===JSON.stringify(policy),"仍有仓位或挂单，必须沿用已冻结的账户、版本和保护参数");
-    if(body.action==="START"){
+    if(held&&prior)tradingAssert(prior.account_id===account&&prior.environment===environment&&(policy.model===QUICK_TREND_MODEL||prior.config_version===strategy.published_version&&prior.policy_json===JSON.stringify(policy)),"持仓期间不能切换账户或执行环境；新参数与规则版本仅用于后续开仓");
+    const willRun=body.action==="START"||body.action==="SAVE"&&prior?.enabled===1&&policy.model===QUICK_TREND_MODEL&&prior.account_id===account&&prior.environment===environment;
+    if(willRun){
       if(policy.model===QUICK_TREND_MODEL)tradingAssert(strategy.published_version>0&&["READY","PAUSED","RUNNING"].includes(strategy.status),"请先发布3分钟趋势快单规则，再启动自动下单");
       const trader=await requirePermission(request,"trade:manual:create");if(isResponse(trader))return trader;
       if(environment==="LIVE"){
@@ -104,8 +105,8 @@ export async function PATCH(request:Request){
       }
     }
     if(body.strategyName!==undefined)tradingAssert(typeof body.strategyName==="string"&&body.strategyName.trim().length>0&&body.strategyName.trim().length<=120,"策略名称须为1–120个字符");
-    await saveStrategyBinding(env.DB,{strategyId:id,owner:user.email,accountId:account,environment,enabled:body.action==="START",configVersion:strategy.published_version,policy,expectedRevision:prior?.revision??-1});
+    await saveStrategyBinding(env.DB,{strategyId:id,owner:user.email,accountId:account,environment,enabled:willRun,configVersion:strategy.published_version,policy,expectedRevision:prior?.revision??-1,futureEntriesOnly:policy.model===QUICK_TREND_MODEL});
     if(typeof body.strategyName==="string")await env.DB.prepare("UPDATE strategies SET name=?,updated_at=? WHERE id=? AND owner_email=?").bind(body.strategyName.trim(),Date.now(),id,user.email).run();
-    return Response.json({environment,enabled:body.action==="START"});
+    return Response.json({environment,enabled:willRun,message:willRun?"已应用新参数并继续运行；后续开仓使用新配置，现有仓位与已发送委托保留原保护规则":"已保存后续开仓配置；策略未启动，现有仓位继续使用原保护规则"});
   }catch(error){return Response.json({error:error instanceof Error?error.message:"执行配置失败"},{status:409});}
 }

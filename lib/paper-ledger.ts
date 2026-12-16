@@ -123,7 +123,7 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
       statements.push(q(`UPDATE paper_orders SET position_id=coalesce(position_id,(SELECT id FROM paper_positions WHERE paper_account_id=? AND symbol=? AND status='OPEN')) WHERE client_order_id=? AND ${gate}`,[a.id,input.symbol,clientId,eventId]));
       if(!p||(p.direction!==input.direction&&delta.newQuantity>0))statements.push(q(`UPDATE paper_positions SET manager_key=?,strategy_id=?,config_version=?,exit_policy_json=? WHERE paper_account_id=? AND symbol=? AND status='OPEN' AND ${gate}`,[managerKey,input.strategyId??null,input.configVersion??null,JSON.stringify(input.exitPolicy??{}),a.id,input.symbol,eventId]));
     }
-    statements.push(q(`UPDATE paper_orders SET manager_key=?,exit_policy_json=? WHERE client_order_id=? AND ${gate}`,[managerKey,JSON.stringify(input.exitPolicy??{}),clientId,eventId]));
+    statements.push(q(`UPDATE paper_orders SET manager_key=?,exit_policy_json=? WHERE client_order_id=? AND ${gate}`,[managerKey,JSON.stringify({...input.exitPolicy,...(managerKey!=="MANUAL"&&!input.reason?{entryBindingRevision:input.bindingRevision}: {})}),clientId,eventId]));
     statements.push(q(`UPDATE paper_accounts SET balance_usdt=?,available_balance_usdt=?,ledger_opening_balance_usdt=coalesce(ledger_opening_balance_usdt,balance_usdt),revision=revision+1,updated_at=? WHERE id=? AND ${gate}`,
       [balance,available,now,a.id,eventId]));
     const results = await db.batch(statements);
