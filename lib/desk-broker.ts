@@ -49,18 +49,11 @@ async function binance(c: Account) {
     c.exchange === "BINANCE_USDM" || c.exchange === "BINANCE_SPOT",
     "账户与交易所不匹配",
   );
-  return {
-    apiKey: await decryptCredential(
-      c.apiKeyCiphertext,
-      c.apiKeyIv,
-      credentialContext(c.ownerEmail, c.accountId, "api-key"),
-    ),
-    secretKey: await decryptCredential(
-      c.secretKeyCiphertext,
-      c.secretKeyIv,
-      credentialContext(c.ownerEmail, c.accountId, "secret-key"),
-    ),
-  };
+  const [apiKey, secretKey] = await Promise.all([
+    decryptCredential(c.apiKeyCiphertext, c.apiKeyIv, credentialContext(c.ownerEmail, c.accountId, "api-key")),
+    decryptCredential(c.secretKeyCiphertext, c.secretKeyIv, credentialContext(c.ownerEmail, c.accountId, "secret-key")),
+  ]);
+  return { apiKey, secretKey };
 }
 export async function prepareExecution(
   c: Account,
@@ -73,7 +66,6 @@ export async function prepareExecution(
   peerSettings?: Pick<Plan,'leverage'|'margin'>,
   exitTrace?: DeskExitExecutionTrace,
 ) {
-  await assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK");
   const symbol = p.symbol;
   const side =
     (t.side === "LONG") !== t.close ? ("BUY" as const) : ("SELL" as const);
@@ -94,6 +86,7 @@ export async function prepareExecution(
     "仓位或委托上限不符",
   );
   if (c.exchange === "KRAKEN_FUTURES") {
+    await assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK");
     const keys = await krakenAccountKeys(c);
     const [wallet, book] = await Promise.all([
       readFlexWallet(keys),
@@ -151,7 +144,8 @@ export async function prepareExecution(
       return result.result === "success" ? ack?.order_id : undefined;
     };
   }
-  const keys = await binance(c);
+  const [keys] = await Promise.all([binance(c), assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK")]);
+  exitTrace?.mark("ownershipAndKeysReady");
   if (c.exchange === "BINANCE_SPOT") {
     const [account, orders] = await Promise.all([
       getBinanceSpotAccount(keys),
@@ -181,6 +175,7 @@ export async function prepareExecution(
       symbol,
     }),
   ]);
+  exitTrace?.mark("exchangeBookReady");
   const positions = book.positions.filter((x) => x.symbol === symbol);
   if(!t.close&&peerSettings)check(p.leverage===peerSettings.leverage&&p.margin===peerSettings.margin,'同合约多空共享杠杆与保证金模式，须与已有反向仓保持一致');
   check(Array.isArray(orders.data),"币安挂单回报无效");

@@ -82,12 +82,12 @@ export function deskExitRuntime(options = {}) {
     if(options.changeRevisionAfterPreparation)f.sql.prepare("UPDATE desk_plans SET revision=revision+1 WHERE id='exit-test'").run();
     return send;
   }};
-  const row={c,a:{accountType:'STRATEGY',executionMode:'LIVE',isActive:true,maxLeverage:5},u:{isActive:true,mustChangePassword:false}};
-  const chain={select(){return this;},from(){return this;},innerJoin(){return this;},where(){return this;},async limit(){row.u.isActive=permission;return [row];}};
+  const row={c,serverEnabled:true,a:{accountType:'STRATEGY',executionMode:'LIVE',isActive:true,maxLeverage:5},u:{isActive:true,mustChangePassword:false}};
+  const chain={select(){return this;},from(){return this;},innerJoin(){return this;},leftJoin(){return this;},where(){return this;},async limit(){row.u.isActive=permission;row.serverEnabled=options.serverEnabled !== false;return [row];}};
   const rule=()=>({symbol:'AAAUSDT',price,high:11,low:6,step:1,tick:.01,minimum:1,notional:5,time:Date.now()});
   const runner=load('lib/desk-runner.ts',{
     'cloudflare:workers':{env},'drizzle-orm':{and(){},eq(){}},'../db':{getDb:()=>chain},
-    '../db/schema':{exchangeCredentials:{},tradingAccounts:{},userAccess:{}},
+    '../db/schema':{exchangeCredentials:{},tradingAccounts:{},userAccess:{},runtimeControls:{}},
     './control-access-policy':{resolveStoredAccess:()=>({permissions:['trade:live_order:create','trade:position:close','trade:manual:create']})},
     './live-trading-control':{liveTradingAllowedByServer:async()=>true},'./desk-plan':{...plans,nextTicket(...args){const t=plans.nextTicket(...args);if(t?.close)decision=performance.now();return t;}},
     './desk-market':{deskRule:async()=>rule()},'./desk-partial-protection':partial,

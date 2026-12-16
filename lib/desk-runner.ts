@@ -1,9 +1,9 @@
 import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../db";
-import { exchangeCredentials, tradingAccounts, userAccess } from "../db/schema";
+import { exchangeCredentials, tradingAccounts, userAccess, runtimeControls } from "../db/schema";
 import { resolveStoredAccess } from "./control-access-policy";
-import { liveTradingAllowedByServer } from "./live-trading-control";
+import { SERVER_LIVE_TRADING_KEY } from "./live-trading-control";
 import { check, nextTicket, settle, completeFlatPosition, type Plan, type State } from "./desk-plan";
 import { deskRule } from "./desk-market";
 import { protectPartialPosition, terminalOrder } from "./desk-partial-protection";
@@ -44,7 +44,7 @@ export async function authorize(
 ) {
   const db = getDb();
   const [row] = await db
-    .select({ c: exchangeCredentials, a: tradingAccounts, u: userAccess })
+    .select({ c: exchangeCredentials, a: tradingAccounts, u: userAccess, serverEnabled: runtimeControls.enabled })
     .from(exchangeCredentials)
     .innerJoin(
       tradingAccounts,
@@ -54,6 +54,7 @@ export async function authorize(
       ),
     )
     .innerJoin(userAccess, eq(userAccess.email, exchangeCredentials.ownerEmail))
+    .leftJoin(runtimeControls, eq(runtimeControls.controlKey, SERVER_LIVE_TRADING_KEY))
     .where(
       and(
         eq(exchangeCredentials.id, p.credentialId),
@@ -89,7 +90,7 @@ export async function authorize(
       row.c.lastVerifiedAt &&
       (row.c.exchange !== "BINANCE_USDM" || row.c.positionMode) &&
       !row.c.lastError &&
-      (await liveTradingAllowedByServer()),
+      row.serverEnabled === true,
     "账户未启用、未校验或服务器实盘已关闭",
   );
   if (!exit) {

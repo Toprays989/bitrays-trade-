@@ -28,8 +28,8 @@ async function fixture({available=20,unknown=false,permission=true,preparationFa
  const job=await reserveStrategyLivePlan(f.db,{...built,owner:'owner',accountId:'live-account',credentialIv:'iv',strategyId:1,configVersion:1,bindingRevision:1,signalId:'runner-signal',policy,maxAccountPositions:5,reservePercent:10,equityLimit:1000,maxSymbolMarginPercent:100,dailyLossLimitPercent:5});
  const c={id:1,accountId:'live-account',exchange:'BINANCE_USDM',environment:'LIVE',apiKeyIv:'iv',liveTradingEnabled:true,connectionStatus:'VERIFIED',lastVerifiedAt:now,positionMode:'HEDGE',maxLeverage:5,maxOrderNotionalUsdt:20,maxDailyNotionalUsdt:0};
  const rights=['trade:live_order:create','trade:position:close','trade:manual:create','trade:automation:run'];
- const row={c,a:{accountType:'STRATEGY',executionMode:'LIVE',isActive:true,maxLeverage:5,riskLocked:false},u:{isActive:permission,mustChangePassword:false}};
- const chain={select(){return this;},from(){return this;},innerJoin(){return this;},where(){return this;},async limit(){return [row];}};
+ const row={c,serverEnabled:true,a:{accountType:'STRATEGY',executionMode:'LIVE',isActive:true,maxLeverage:5,riskLocked:false},u:{isActive:permission,mustChangePassword:false}};
+ const chain={select(){return this;},from(){return this;},innerJoin(){return this;},leftJoin(){return this;},where(){return this;},async limit(){return [row];}};
  const sent=[];let queries=0;
  const broker={async prepareExecution(credential,p,s,t){if(!t.close)await assertStrategyWalletBudget(f.db,'owner',p,available,[],30);return async()=>{
    const stored=JSON.parse(f.sql.prepare('SELECT state FROM desk_plans WHERE id=?').get(job.id).state);
@@ -38,7 +38,7 @@ async function fixture({available=20,unknown=false,permission=true,preparationFa
    sent.push({id:t.id,close:t.close,size:t.size});return unknown?undefined:'exchange-'+sent.length;
  };},async lookup(credential,p,t){queries++;return {id:t.exchangeId,filled:unknown?0:t.size,price:100,status:unknown?'UNKNOWN':'FILLED'};},async cancelTicket(){throw Error('Unexpected cancellation');},async manageNative(){throw Error('Unexpected native protection');}};
  const modules={
-  'cloudflare:workers':{env:{DB:f.db}},'drizzle-orm':{and(){},eq(){}},'../db':{getDb:()=>chain},'../db/schema':{exchangeCredentials:{},tradingAccounts:{},userAccess:{}},
+  'cloudflare:workers':{env:{DB:f.db}},'drizzle-orm':{and(){},eq(){}},'../db':{getDb:()=>chain},'../db/schema':{exchangeCredentials:{},tradingAccounts:{},userAccess:{},runtimeControls:{}},
   './control-access-policy':{resolveStoredAccess:()=>({permissions:rights})},'./live-trading-control':{liveTradingAllowedByServer:async()=>true},
   './desk-plan':plans,'./desk-market':{deskRule:async()=>({...rule,time:Date.now()})},'./desk-partial-protection':partial,'./strategy-live-dispatch-guard':dispatch,'./desk-broker':broker,
   './desk-missing-order':missing,

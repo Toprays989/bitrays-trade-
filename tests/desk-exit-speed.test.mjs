@@ -27,7 +27,7 @@ test('expired verification refreshes the position rather than bypassing safety',
 });
 
 test('missing position, foreign orders and revoked permissions cannot use the fast path',async()=>{
-  for(const options of [{foreignOrder:true},{quantity:0},{permission:false}]){
+  for(const options of [{foreignOrder:true},{quantity:0},{permission:false},{serverEnabled:false}]){
     const f=deskExitRuntime(options);try{
       if(options.quantity===0)f.setQuantity(0);if(options.permission===false)f.setPermission(false);
       await f.tick();assert.equal(f.calls.filter(c=>c.method==='POST').length,0);assert.ok(f.state().error);
