@@ -250,6 +250,7 @@ async function run(row: Row) {
         }
         if (
           peer &&
+          !(p.venue === "BINANCE_USDM" && p.strategy?.exitPolicy?.model === "QUICK_TREND_15M") &&
           !ticket.close &&
           (peer.state.leg?.side ??
             (peer.config.mode === "MANUAL"

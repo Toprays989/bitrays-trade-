@@ -72,7 +72,7 @@ export async function runBoundLiveStrategies(strategyId?:number){
       const built=buildStrategyDeskPlan({strategyId:binding.strategy_id,bindingRevision:binding.revision,configVersion:binding.config_version,signalId,accountId:binding.account_id,credentialId:context.credential.id,policy,rule,signalAt:source.eventAtMs,signal:fast});
       tradingAssert(built.plan.cap<=context.credential.maxOrderNotionalUsdt,`执行预留名义金额 ${Number(built.plan.cap.toFixed(6))} USDT 超过密钥单笔上限 ${context.credential.maxOrderNotionalUsdt} USDT（策略单笔上限 ${policy.orderNotionalUsdt} USDT），未下单`);
       const admitted=await reserveStrategyLivePlan(env.DB,{owner:binding.owner_email,accountId:binding.account_id,credentialIv:context.credential.apiKeyIv,signalId,strategyId:binding.strategy_id,configVersion:binding.config_version,bindingRevision:binding.revision,policy,...built,reservePercent:context.account.reservePercent,equityLimit:context.account.equityLimit,maxSymbolMarginPercent:context.account.maxSymbolMarginPercent,dailyLossLimitPercent:context.account.dailyLossLimitPercent});
-      decisions.push({symbol:candidate.symbol,outcome:admitted.replayed?"DUPLICATE":"QUEUED",reason:`DESK #${admitted.id} 已预留预算，等待实盘执行与成交对账`});
+      decisions.push({symbol:candidate.symbol,outcome:admitted.replayed?"DUPLICATE":"QUEUED",reason:admitted.replayed?`本根15分钟K线信号已处理（DESK #${admitted.id}），不重复提交；后续新K线继续评估`:`DESK #${admitted.id} 已预留预算，等待实盘执行与成交对账`});
       if(!admitted.replayed)reservedSymbols.add(candidate.symbol);
      }catch(error){decisions.push({symbol:candidate.symbol,outcome:"BLOCKED",reason:error instanceof Error?error.message:"准入失败"});}
     }
