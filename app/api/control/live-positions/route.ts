@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
+import { assertPositionManager } from "../../../../lib/position-management-owner";
 import { backgroundRepairTasks, contractSymbols, exchangeCredentials, liveOrderEvents, livePositionAdditionEvidence, livePositionAdditions, livePositionReductions, livePositions, strategyExecutionTraces, strategyPositionEvidence, tradingAccounts } from "../../../../db/schema";
 import { BinanceLiveError, LOCAL_POSITION_MISSING_CODE, getBinanceLiveOrderTrades, getLivePositionSnapshot } from "../../../../lib/binance-usdm-live";
 import { queryLiveOrder, submitLiveEntryOrder, submitLiveReduceLimitFokOrder, submitLiveReduceMarketOrder } from "../../../../lib/execution/exchange-order-gateway";
@@ -644,6 +645,8 @@ async function handleManualAddOn(
   const [position] = await db.select().from(livePositions).where(and(eq(livePositions.id, body.id!), eq(livePositions.ownerEmail, user.email))).limit(1);
   if (!position) return Response.json({ error: "实盘仓位不存在或无权访问" }, { status: 404 });
   if (position.status !== "OPEN") return Response.json({ error: "只有后台保护中的实盘仓位可以补仓" }, { status: 409 });
+  try { await assertPositionManager(position.ownerEmail, position.accountId, position.symbol, "LIFECYCLE"); }
+  catch { return Response.json({ error: "仓位管理执行权冲突，请先核对归属" }, { status: 409 }); }
   const [symbol, credential, account] = await Promise.all([
     db.select().from(contractSymbols).where(eq(contractSymbols.symbol, position.symbol)).limit(1).then((rows) => rows[0]),
     db.select().from(exchangeCredentials).where(and(eq(exchangeCredentials.id, position.credentialId), eq(exchangeCredentials.ownerEmail, user.email))).limit(1).then((rows) => rows[0]),
@@ -1654,6 +1657,8 @@ export async function POST(request: Request) {
   const [position] = await db.select().from(livePositions).where(and(eq(livePositions.id, body.id!), eq(livePositions.ownerEmail, user.email))).limit(1);
   if (!position) return Response.json({ error: "实盘仓位不存在或无权访问" }, { status: 404 });
   if (position.status !== "OPEN") return Response.json({ error: "只有后台保护中的实盘仓位可以平仓" }, { status: 409 });
+  try { await assertPositionManager(position.ownerEmail, position.accountId, position.symbol, "LIFECYCLE"); }
+  catch { return Response.json({ error: "仓位管理执行权冲突，请先核对归属" }, { status: 409 }); }
   const [symbol, credential, account] = await Promise.all([
     db.select().from(contractSymbols).where(eq(contractSymbols.symbol, position.symbol)).limit(1).then((rows) => rows[0]),
     db.select().from(exchangeCredentials).where(and(eq(exchangeCredentials.id, position.credentialId), eq(exchangeCredentials.ownerEmail, user.email))).limit(1).then((rows) => rows[0]),

@@ -19,6 +19,7 @@ export function deskLedger(job: Job, now: number) {
   // History is newest first. Native fill snapshots are cumulative.
   const seen = new Set<string>();
   const events = (Array.isArray(s.history) ? s.history : [])
+    .filter((e) => e.id !== s.ticket?.id && e.id !== s.protectionTicket?.id)
     .filter((e) => {
       if (seen.has(e.id)) return false;
       seen.add(e.id);
@@ -79,7 +80,7 @@ export function deskLedger(job: Job, now: number) {
           : undefined,
     };
   });
-  const t = s.ticket;
+  for (const t of [s.ticket, s.protectionTicket]) {
   if (t)
     orders.push({
       ...base,
@@ -107,6 +108,7 @@ export function deskLedger(job: Job, now: number) {
       basis: undefined,
       trigger: undefined,
     });
+  }
   if (s.native)
     for (const o of s.native.orders) {
       if (orders.some((e) => e.id === o.id)) continue;

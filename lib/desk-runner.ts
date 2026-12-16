@@ -4,8 +4,9 @@ import { getDb } from "../db";
 import { exchangeCredentials, tradingAccounts, userAccess } from "../db/schema";
 import { resolveStoredAccess } from "./control-access-policy";
 import { liveTradingAllowedByServer } from "./live-trading-control";
-import { check, nextTicket, settle, type Plan, type State } from "./desk-plan";
+import { check, nextTicket, settle, completeFlatPosition, type Plan, type State } from "./desk-plan";
 import { deskRule } from "./desk-market";
+import { protectPartialPosition, terminalOrder } from "./desk-partial-protection";
 import {
   manageNative,
   prepareExecution,
@@ -121,7 +122,7 @@ export async function save(
 ) {
   const now = Date.now();
   const active = Number(
-    !!s.native || (!s.done && (!s.paused || !!s.ticket || !!s.leg)),
+    !!s.native || !!s.ticket || !!s.protectionTicket || !!s.leg || (!s.done && !s.paused),
   );
   const res = await env.DB.prepare(
     "UPDATE OR IGNORE desk_plans SET state=?,active=?,revision=revision+1,due=?,updated=? WHERE id=? AND owner=? AND revision=? AND deleted=0 AND (?=0 OR (SELECT other.id || ':' || coalesce(json_extract(other.state,'$.leg'),'') FROM desk_plans other WHERE other.owner=desk_plans.owner AND other.account=desk_plans.account AND other.symbol=desk_plans.symbol AND other.active=1 AND other.id<>desk_plans.id LIMIT 1) IS ?)",
@@ -147,6 +148,7 @@ export async function save(
 
 export function safeMessage(e: unknown) {
   const message = e instanceof Error ? e.message : "";
+  if (message.includes("POSITION_MANAGEMENT_OWNER_CONFLICT")) return "该账户合约已有其他仓位管理执行权，请先核对归属";
   return /^[\u4e00-\u9fa5A-Za-z0-9 ，、。%–，；或：/]+$/.test(message) &&
     /[\u4e00-\u9fa5]/.test(message) &&
     message.length < 90
@@ -169,23 +171,42 @@ async function run(row: Row) {
     delete s.error;
     if (s.ticket) {
       const t = s.ticket;
-      const result = await lookup(c, p, t);
+      const protect = (rule: Awaited<ReturnType<typeof deskRule>>) => protectPartialPosition({
+        plan: p, state: s, rule,
+        persist: () => save(row, s, 1500),
+        lookup: (ticket) => lookup(c, p, ticket),
+        prepare: async (ticket) => {
+          await authorize(row.owner, p, row.credential_iv, true, true);
+          const peer = p.venue === "KRAKEN_FUTURES" ? await peerPlan(row.owner, p, row.id) : undefined;
+          check(!peer?.state.ticket && !peer?.state.protectionTicket, "同合约委托待核对");
+          return prepareExecution(c, p, s, ticket, rule, peer?.state.leg);
+        },
+      });
+      let result: Awaited<ReturnType<typeof lookup>>;
+      try { result = await lookup(c, p, t); }
+      catch (error) {
+        // Failure to query the unfilled remainder cannot suspend protection
+        // of an already confirmed quantity.
+        if (s.leg || s.protectionTicket) await protect(await deskRule(p.venue, p.symbol));
+        throw error;
+      }
       if (result.id) t.exchangeId = result.id;
       t.filled = result.filled;
       t.average = result.filled > 0 && result.price > 0 ? result.price : undefined;
-      if (
-        [
-          "FILLED",
-          "CANCELLED",
-          "CANCELED",
-          "EXPIRED",
-          "EXPIRED_IN_MATCH",
-          "REJECTED",
-        ].includes(result.status)
-      ) {
-        const rule = await deskRule(p.venue, p.symbol);
+      const rule = await deskRule(p.venue, p.symbol);
+      // Book every cumulative fill before attempting cancellation or any network write.
+      // While protection is pending, retain the entry ID even after it terminates.
+      const terminal = terminalOrder(result.status);
+      settle(p, s, rule, result.filled, result.price, result.status, false);
+      if (!(await save(row, s, 1500))) return;
+      await protect(rule);
+      if (terminal && !s.protectionTicket) {
         settle(p, s, rule, result.filled, result.price, result.status);
-      } else if (
+        if (!s.leg) {
+          delete s.forceClose;
+          completeFlatPosition(p, s, rule);
+        }
+      } else if (!terminal &&
         ["NEW", "OPEN", "PARTIAL", "PARTIALLY_FILLED"].includes(result.status)
       ) {
         if (t.cancel || result.filled > 0 || Date.now() - t.sent > 180000) {
@@ -193,7 +214,7 @@ async function run(row: Row) {
           if (!(await save(row, s, 30000))) return;
           await cancelTicket(c, p, t);
         }
-      } else s.error = "订单状态未知，只查询不重发";
+      } else if (!terminal) s.error = "订单状态未知，只查询不重发";
     } else if (s.native && (!s.forceClose || !s.leg)) {
       await authorize(row.owner, p, row.credential_iv, true, true);
       await manageNative(c, p, s, async () => {

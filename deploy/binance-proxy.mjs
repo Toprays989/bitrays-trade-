@@ -797,14 +797,8 @@ function parseMarketMessage(event) {
     const receivedAt = Date.now();
     if (message.stream === "!markPrice@arr@1s") {
       // The weekly protection baseline must warm up while the account is
-      // empty as well. Keep the existing short history semantics, but mark
-      // the full WebSocket universe as watched before recording daily ranges.
-      markPriceHistory.watch(
-        rows
-          .filter((row) => typeof row.s === "string")
-          .map((row) => row.s),
-        receivedAt,
-      );
+      // empty as well. Daily ranges use the full feed while short histories
+      // are reserved for explicit subscriptions.
       for (const row of rows) {
         if (row.st !== undefined && row.st !== 1) continue;
         const markPrice = Number(row.p);

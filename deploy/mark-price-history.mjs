@@ -54,6 +54,7 @@ export function createMarkPriceHistory(options = {}) {
     const eventAtMs = finiteTimestamp(input?.eventAtMs);
     const receivedAtMs = finiteTimestamp(input?.receivedAtMs ?? eventAtMs);
     if (!symbol || !Number.isFinite(markPrice) || markPrice <= 0) return false;
+    recordVolatility(symbol, markPrice, eventAtMs, receivedAtMs);
     const watchUntilMs = watches.get(symbol) ?? 0;
     if (watchUntilMs < receivedAtMs) {
       watches.delete(symbol);
@@ -75,6 +76,11 @@ export function createMarkPriceHistory(options = {}) {
     if (history.length > maximumSamplesPerSymbol)
       history.splice(0, history.length - maximumSamplesPerSymbol);
     histories.set(symbol, history);
+    return true;
+  }
+
+  // Daily ranges consume the full feed; short histories only consume explicit watches.
+  function recordVolatility(symbol, markPrice, eventAtMs, receivedAtMs) {
     const dayStartMs = Math.floor(eventAtMs / 86_400_000) * 86_400_000;
     const cutoffDayMs = receivedAtMs - DEFAULT_VOLATILITY_RETENTION_MS;
     const days = (volatilityDays.get(symbol) ?? []).filter(
@@ -106,7 +112,6 @@ export function createMarkPriceHistory(options = {}) {
       }
     }
     volatilityDays.set(symbol, days);
-    return true;
   }
 
   function snapshot(symbolInput, observedAtMs = Date.now()) {
@@ -158,7 +163,6 @@ export function createMarkPriceHistory(options = {}) {
       if (watchUntilMs >= nowMs) continue;
       watches.delete(symbol);
       histories.delete(symbol);
-      volatilityDays.delete(symbol);
     }
   }
 

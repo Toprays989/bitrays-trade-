@@ -1,4 +1,5 @@
 import type { AccountExchange } from "./account-exchange";
+import { positionRoePercent } from "./position-roe.ts";
 
 export type Direction = "LONG" | "SHORT";
 export type Band = {
@@ -62,6 +63,9 @@ export type Ticket = {
   exchangeId?: string;
   cancel?: boolean;
   filled?: number;
+  booked?: number;
+  bookedQuote?: number;
+  basis?: number;
 };
 export type Leg = {
   side: Direction;
@@ -89,6 +93,7 @@ export type State = {
   lastAt?: number;
   leg?: Leg;
   ticket?: Ticket;
+  protectionTicket?: Ticket;
   paused: boolean;
   done?: boolean;
   error?: string;
@@ -346,9 +351,7 @@ export function nextTicket(
   if (s.native && !s.forceClose) return;
   if (s.leg) {
     const l = s.leg;
-    const profit = rounded(
-      (r.price / l.price - 1) * 100 * p.leverage * (l.side === "LONG" ? 1 : -1),
-    );
+    const profit = rounded(positionRoePercent(l.price, r.price, p.leverage, l.side));
     const tp = targets(p);
     const last = l.taken >= tp.length - 1;
     const stop =
@@ -424,6 +427,7 @@ export function settle(
   filled: number,
   price: number,
   status: string,
+  terminal = true,
 ) {
   const t = s.ticket;
   check(
@@ -434,6 +438,15 @@ export function settle(
       (!filled || positive(price)),
     "成交数据异常，请核对",
   );
+  const cumulativeFilled = filled;
+  const cumulativePrice = price;
+  const booked = t.booked ?? 0;
+  check(filled >= booked, "累计成交数量回退，禁止重复入账");
+  const quote = filled * price;
+  filled = rounded(filled - booked);
+  price = filled > 0 ? (quote - (t.bookedQuote ?? 0)) / filled : 0;
+  check(!filled || positive(price), "新增成交金额异常");
+  t.basis ??= t.close ? s.leg?.price : undefined;
   s.history = [
     {
       id: t.id,
@@ -441,7 +454,7 @@ export function settle(
       limit: t.limit,
       signalPrice: t.signalPrice,
       exchangeId: t.exchangeId,
-      basis: t.close ? s.leg?.price : undefined,
+      basis: t.basis,
       purpose: t.close
         ? s.forceClose
           ? "手动平仓"
@@ -456,27 +469,27 @@ export function settle(
       symbol: p.symbol,
       planName: p.name,
       time: Date.now(),
-      size: filled,
-      price,
+      size: cumulativeFilled,
+      price: cumulativePrice,
       side: t.side,
       close: t.close,
       status,
     },
-    ...s.history,
+    ...s.history.filter((h) => h.id !== t.id),
   ].slice(0, 100);
-  if (!filled) {
+  if (!cumulativeFilled && terminal) {
     if (t.key !== "ADD") s.paused = true;
     s.error = "订单终止，未成交";
     if (p.mode === "MANUAL" && !s.leg) s.done = true;
-  } else if (t.key === "ADD") {
+  } else if (filled > 0 && (t.key === "ADD" || (!t.close && booked > 0 && s.leg))) {
     const l = s.leg;
-    check(l && !t.close && t.side === l.side && !l.taken, "加仓回报与持仓不符");
+    check(l && !t.close && t.side === l.side, "加仓回报与持仓不符");
     const total = rounded(l.left + filled);
     l.price = rounded((l.price * l.left + price * filled) / total);
     l.left = l.original = total;
     s.lastAt = Math.max(Date.now(), (s.lastAt ?? 0) + 1);
     s.last = price;
-  } else if (!t.close) {
+  } else if (filled > 0 && !t.close) {
     s.leg = {
       side: t.side,
       price,
@@ -485,11 +498,13 @@ export function settle(
       taken: 0,
       trailing: false,
     };
-    s.total++;
+    s.done = false;
+    if (!booked) s.total++;
     s.lastAt = Date.now();
     s.last = price;
-    s.counts[t.key] = (s.counts[t.key] ?? 0) + 1;
-  } else if (s.leg) {
+    if (!booked) s.counts[t.key] = (s.counts[t.key] ?? 0) + 1;
+  } else if (filled > 0 && t.close && s.leg) {
+    check(filled <= s.leg.left + 1e-10, "平仓成交超过本计划持仓");
     if (p.venue === "KRAKEN_FUTURES")
       s.realizedGross = rounded(
         (s.realizedGross ?? 0) +
@@ -497,16 +512,16 @@ export function settle(
       );
     s.leg.left = rounded(s.leg.left - filled);
     // A terminal cancel can still contain fills. Never replay a whole tranche.
-    const outstanding = rounded(t.size - filled);
+    const outstanding = rounded(t.size - cumulativeFilled);
     if (t.key === "STOP" && s.leg.left > 1e-10) {
       s.leg.stopStarted = true;
-    } else if (
+    } else if (terminal &&
       t.key === "TP" &&
       outstanding > 0 &&
       (outstanding >= r.minimum || outstanding === s.leg.left)
     ) {
       s.leg.takeRemaining = outstanding;
-    } else if (t.key === "TP") {
+    } else if (terminal && t.key === "TP") {
       // Sub-minimum residue stays in the position for the final exit.
       delete s.leg.takeRemaining;
       s.leg.taken++;
@@ -517,21 +532,36 @@ export function settle(
       delete s.leg;
       delete s.forceClose;
       delete s.previous;
-      if (p.mode === "MANUAL") s.done = true;
-      else if (
-        levels(p, s.round, r.tick).every(
-          (x) => (s.counts[x.key] ?? 0) >= p.hits,
-        )
-      ) {
-        if (s.round >= p.rounds) s.done = true;
-        else {
-          s.round++;
-          s.counts = {};
-        }
-      }
+      if (!s.protectionTicket) completeFlatPosition(p, s, r);
     }
   }
-  delete s.ticket;
+  // A terminal report can repeat the last partial fill without a new delta.
+  if (terminal && filled === 0 && cumulativeFilled > 0 && t.close && s.leg && t.key === "TP") {
+    const outstanding = rounded(t.size - cumulativeFilled);
+    if (outstanding > 0 && (outstanding >= r.minimum || outstanding === s.leg.left)) s.leg.takeRemaining = outstanding;
+    else {
+      delete s.leg.takeRemaining;
+      s.leg.taken++;
+      if (p.split && p.trail && s.leg.taken === p.parts - 1) s.leg.trailing = true;
+    }
+  }
+  t.booked = cumulativeFilled;
+  t.bookedQuote = quote;
+  t.filled = cumulativeFilled;
+  t.average = cumulativePrice || undefined;
+  if (terminal) {
+    delete s.ticket;
+    completeFlatPosition(p, s, r);
+  }
+}
+
+export function completeFlatPosition(p: Plan, s: State, r: Rule) {
+  if (s.leg || s.ticket || s.protectionTicket) return;
+  if (p.mode === "MANUAL") s.done = true;
+  else if (levels(p, s.round, r.tick).every((x) => (s.counts[x.key] ?? 0) >= p.hits)) {
+    if (s.round >= p.rounds) s.done = true;
+    else { s.round++; s.counts = {}; }
+  }
 }
 
 export type GuardOrder = {

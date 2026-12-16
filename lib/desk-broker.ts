@@ -1,4 +1,5 @@
 import type { exchangeCredentials } from "../db/schema";
+import { assertPositionManager } from "./position-management-owner";
 import { credentialContext, decryptCredential } from "./credential-vault";
 import { krakenAccountKeys } from "./kraken-account";
 import { krakenTransport, deskRule } from "./desk-market";
@@ -64,6 +65,7 @@ export async function prepareExecution(
   r: Market,
   peer?: Leg,
 ) {
+  await assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK");
   const symbol = p.symbol;
   const side =
     (t.side === "LONG") !== t.close ? ("BUY" as const) : ("SELL" as const);
@@ -95,6 +97,7 @@ export async function prepareExecution(
       !book.orders.some(
         (x) =>
           x.symbol === symbol &&
+          !(t.close && s.ticket && !s.ticket.close && x.clientId === s.ticket.id) &&
           !(
             t.close &&
             x.reduceOnly &&
@@ -146,7 +149,7 @@ export async function prepareExecution(
       getBinanceSpotAccount(keys),
       getBinanceSpotOpenOrders(keys, symbol),
     ]);
-    check(!orders.length, "现货已有挂单");
+    check(orders.every((o) => t.close && s.ticket && !s.ticket.close && o.clientOrderId === s.ticket.id), "现货已有其他挂单");
     const asset = side === "BUY" ? "USDT" : symbol.slice(0, -4);
     const free = Number(account.balances?.find((x) => x.asset === asset)?.free);
     check(free >= (side === "BUY" ? value * 1.01 : t.size), "现货可用余额不足");
@@ -171,7 +174,10 @@ export async function prepareExecution(
     }),
   ]);
   const positions = book.positions.filter((x) => x.symbol === symbol);
-  check(Array.isArray(orders.data) && !orders.data.length, "币安已有挂单");
+  check(Array.isArray(orders.data) && orders.data.every((raw) => {
+    const o = raw as { clientOrderId?: string };
+    return t.close && s.ticket && !s.ticket.close && o.clientOrderId === s.ticket.id;
+  }), "币安已有其他挂单");
   check(
     t.close
       ? positions.length === 1 &&
@@ -317,6 +323,7 @@ export async function manageNative(
   s: State,
   persist: () => Promise<void>,
 ) {
+  await assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK");
   const n = s.native!,
     l = s.leg;
   check(

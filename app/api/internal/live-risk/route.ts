@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { assertPositionManager } from "../../../../lib/position-management-owner";
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lte, ne, notExists, notLike, or, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { backgroundRepairTasks, contractSymbols, exchangeCredentials, executionIntents, liveOrderEvents, livePositionAdditionEvidence, livePositionAdditions, livePositionReductions, livePositions, nexusEyeFactSnapshots, riskStates, strategies, strategyExecutionEventRollups, strategyExecutionEvents, strategyExecutionSummaries, strategyExecutionTraces, strategyLearningCycles, strategyLearningReviews, strategyParameterSuggestions, strategyPositionEvidence, tradingAccounts } from "../../../../db/schema";
@@ -7647,6 +7648,13 @@ export async function POST(request: Request) {
 
   for (const candidate of candidates) {
     if (!protectionWorkIds.has(candidate.id)) continue;
+    try {
+      await assertPositionManager(candidate.ownerEmail, candidate.accountId, candidate.symbol, "LIFECYCLE");
+    } catch (error) {
+      errors += 1;
+      await db.update(livePositions).set({ lastError: error instanceof Error ? error.message : "仓位执行权冲突", updatedAt: now }).where(eq(livePositions.id, candidate.id));
+      continue;
+    }
     // Pending close intents are owned exclusively by the independent order
     // reconciler. Do not acquire the five-second protection lease for them:
     // that lease write also advances updatedAt and would keep resetting the
