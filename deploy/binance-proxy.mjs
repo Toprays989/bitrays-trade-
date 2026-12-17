@@ -2063,7 +2063,9 @@ async function forward(request, response) {
       ? cacheTtl(environment, pathname, upstreamSearchParams)
       : 0;
     // Protective verification measures freshness from this request, including retries.
-    const privateTtl = protectiveClose && pathname === "/fapi/v3/positionRisk" ? 0 : privateStateCacheTtl(
+    const freshPositionCheck = protectiveClose && pathname === "/fapi/v3/positionRisk" &&
+      incoming.searchParams.has("symbol");
+    const privateTtl = freshPositionCheck ? 0 : privateStateCacheTtl(
       request.method || "",
       pathname,
       Boolean(privateScope),
