@@ -41,6 +41,7 @@ const books=['FULL_NET','TREND_SCALE_OUT'].map(book);
 const experiments=[
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_25',entryFraction:.25},
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50',entryFraction:.5},
+  {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50_BTC_SHORT',entryFraction:.5,btcShortWait:new Map()},
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50_STOP_075',entryFraction:.5,stopFactor:.75},
   {...book('TREND_SCALE_OUT'),variant:'HARD_STOP_075',stopFactor:.75},
 ];
@@ -99,6 +100,13 @@ function marketRegime(symbol, now) {
   if (whole.efficiency>=0.2 && whole.distance>=1) return 'RANGE_'+whole.direction;
   return 'RANGE';
 }
+function shortWaitReason(signal,hourly,regime){
+  if(!signal || hourly==='UNKNOWN' || regime==='UNKNOWN')return 'MISSING_CONFIRMATION';
+  if(signal!=='SHORT')return 'BTC_45M_NOT_DOWN';
+  if(hourly!=='ALIGNED')return 'BTC_HOURLY_NOT_DOWN';
+  if(!['TREND_DOWN','PHASE_DOWN','RANGE_DOWN'].includes(regime))return 'BTC_REGIME_NOT_DOWN';
+  return null;
+}
 let lastAt;
 let gapMs=0;
 for await(const r of records){
@@ -149,6 +157,10 @@ for await(const r of records){
    const location=sig.direction==="LONG"?(m.price-box.low)/(box.high-box.low):(box.high-m.price)/(box.high-box.low);
    if(location<0 || location>a.entryFraction)continue;
  }
+ if(a.btcShortWait && sig.direction==='SHORT'){
+   const reason=shortWaitReason(btcSignal?.direction,hourlyContext('BTCUSDT',r.at,'SHORT'),marketRegime('BTCUSDT',r.at));
+   if(reason){a.btcShortWait.set(id,reason);continue;}
+ }
  if(a===books[1]){
    limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice,box,id);
  }
@@ -181,7 +193,14 @@ const contextGroups = (field,labels=['ALIGNED','OPPOSED','MIXED','UNKNOWN']) => 
   return groups;
 };
 const regimes=['TREND_UP','TREND_DOWN','PHASE_UP','PHASE_DOWN','RANGE_UP','RANGE_DOWN','RANGE','UNKNOWN'];
-return {regime:contextGroups('regime',regimes),btcRegime:contextGroups('btcRegime',regimes),hourly:contextGroups('hourlyContext'),btcHourly:contextGroups('btcHourlyContext'),bySide:directionalResults(a.fills),forward:forwardResults(a.fills),mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
+const shortGate=a.btcShortWait?{waited:a.btcShortWait.size,laterSubmitted:0,neverSubmitted:{}}:undefined;
+if(shortGate){
+  for(const [id,reason] of a.btcShortWait){
+    if(a.seen.has(id))shortGate.laterSubmitted++;
+    else shortGate.neverSubmitted[reason]=(shortGate.neverSubmitted[reason]??0)+1;
+  }
+}
+return {shortGate,regime:contextGroups('regime',regimes),btcRegime:contextGroups('btcRegime',regimes),hourly:contextGroups('hourlyContext'),btcHourly:contextGroups('btcHourlyContext'),bySide:directionalResults(a.fills),forward:forwardResults(a.fills),mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
 function compareEntries(side, since) {
   const variants = ['TREND_SCALE_OUT','BOX_MARKET_50','HARD_STOP_075','BOX_MARKET_50_STOP_075'];
   const runs = variants.map(name => {
