@@ -36,16 +36,20 @@ export class PaperLimitStudy {
     });
   }
 
-  start(kind,symbol,buy,size,at) {
+  start(kind,symbol,buy,size,at,structure) {
     const q=this.quotes?.get(symbol);
     if(!q || !(size>0))return;
-    for(const offset of [0,5,10,20,30]){
-      const key=kind+"_"+offset;
+    const levels=[0,5,10,20,30].map(offset=>({
+      label:String(offset),price:(buy?q[3]:q[5])*(1+(buy?-1:1)*offset/10000),
+    }));
+    if(kind==="entry" && Number.isFinite(structure) && structure>0 &&
+       (buy?structure<=q[3]:structure>=q[5]))levels.push({label:"closed15m",price:structure});
+    for(const {label,price:limit} of levels){
+      const key=kind+"_"+label;
       const stats=this.groups.get(key)??{started:0,full:0,partial:0,missed:0,unknown:0};
       stats.started++;
       this.groups.set(key,stats);
       // Zero joins the best passive price. Other variants seek a better price.
-      const limit=(buy?q[3]:q[5])*(1+(buy?-1:1)*offset/10000);
       this.pending.push({stats,symbol,buy,limit,size,left:size,started:at,lastSeen:at,deadline:at+30000,update:q[1]});
     }
   }
