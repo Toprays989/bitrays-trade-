@@ -41,6 +41,7 @@ const books=['FULL_NET','TREND_SCALE_OUT'].map(book);
 const experiments=[
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_25',entryFraction:.25},
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50',entryFraction:.5},
+  {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50_STOP_075',entryFraction:.5,stopFactor:.75},
   {...book('TREND_SCALE_OUT'),variant:'HARD_STOP_075',stopFactor:.75},
 ];
 // Freeze the forward boundary after inspecting the initial historical comparison.
@@ -124,7 +125,42 @@ function forwardResults(fills){
 }
 const report=allBooks.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
 return {bySide:directionalResults(a.fills),forward:forwardResults(a.fills),mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
-fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,boxMatchedExitNet:limitStudy.boxSettlement(books[1].fills,rate),limitStudy:Object.fromEntries(limitStudy.groups),books:report.slice(0,2),experiments:report.slice(2),initialEquity:b.equity},null,2));
+function compareEntries(side, since) {
+  const variants = ['TREND_SCALE_OUT','BOX_MARKET_50','HARD_STOP_075','BOX_MARKET_50_STOP_075'];
+  const runs = variants.map(name => {
+    const wallet = allBooks.find(a => (a.variant ?? a.mode) === name);
+    return {
+      name,
+      entries: new Map(wallet.fills.filter(f => f.open && f.side === side).map(f => [f.signal,f])),
+      closed: new Map(wallet.fills.filter(f => f.side === side && f.roundNet != null).map(f => [f.signal,f.roundNet])),
+    };
+  });
+  const cohort = [...runs[0].entries.values()].filter(f => f.dispatchAt >= since).map(f => f.signal);
+  const shared = cohort.filter(id => runs.every(r => r.closed.has(id)));
+  const totals = runs.map(r => {
+    const entering = cohort.filter(id => r.entries.has(id));
+    const finished = entering.filter(id => r.closed.has(id));
+    return {name:r.name, entered:entering.length, unfilled:cohort.length-entering.length,
+      stillOpen:entering.length-finished.length, closed:finished.length,
+      pairedClosedNet:shared.reduce((sum,id) => sum+r.closed.get(id),0)};
+  });
+  function compare(i,j,matchFill) {
+    const a=runs[i], b=runs[j];
+    const ids=cohort.filter(id => {
+      if (!a.closed.has(id) || !b.closed.has(id)) return false;
+      const x=a.entries.get(id), y=b.entries.get(id);
+      return !matchFill || (x.fillAt===y.fillAt && x.fill===y.fill && x.q===y.q);
+    });
+    return {a:a.name,b:b.name,count:ids.length,netA:ids.reduce((s,id)=>s+a.closed.get(id),0),
+      netB:ids.reduce((s,id)=>s+b.closed.get(id),0)};
+  }
+  return {originalEntries:cohort.length,allFourClosed:shared.length,totals,
+    entry:compare(0,1,false),originalStop:compare(0,2,true),halfBoxStop:compare(1,3,true)};
+}
+const comparisons=Object.fromEntries(['LONG','SHORT'].map(side=>[side,{
+  historical:compareEntries(side,0),forward:compareEntries(side,forwardStart)
+}]));
+fs.writeFileSync(output+'.tmp',JSON.stringify({comparisons,start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,boxMatchedExitNet:limitStudy.boxSettlement(books[1].fills,rate),limitStudy:Object.fromEntries(limitStudy.groups),books:report.slice(0,2),experiments:report.slice(2),initialEquity:b.equity},null,2));
 console.log(JSON.stringify(report.map(({fills,worst,...x})=>x)));
 
 fs.renameSync(output+'.tmp',output);
