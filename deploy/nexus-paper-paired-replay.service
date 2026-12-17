@@ -1,0 +1,5 @@
+[Unit]
+Description=Update both PAPER wallets from durable cache samples
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker run --rm --network none --memory 384m --cpus 0.5 --read-only --mount type=bind,src=/opt/nexus-paper-paired,dst=/replay,readonly --mount type=bind,src=/var/lib/nexus-paper-paired,dst=/samples --entrypoint node nexus-quant-contract-trader:latest --experimental-strip-types /replay/scripts/paper-paired-replay.mjs /samples /samples/report.json

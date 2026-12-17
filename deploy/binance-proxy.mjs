@@ -2062,7 +2062,8 @@ async function forward(request, response) {
       (typeof apiKey !== "string" || sharedMarketDataPath(pathname))
       ? cacheTtl(environment, pathname, upstreamSearchParams)
       : 0;
-    const privateTtl = privateStateCacheTtl(
+    // Protective verification measures freshness from this request, including retries.
+    const privateTtl = protectiveClose && pathname === "/fapi/v3/positionRisk" ? 0 : privateStateCacheTtl(
       request.method || "",
       pathname,
       Boolean(privateScope),

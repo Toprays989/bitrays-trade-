@@ -1819,13 +1819,14 @@ export async function getLivePositionSnapshots(
 
 export async function getLiveAccountPositionSnapshots(
   credentials: { apiKey: string; secretKey: string },
+  symbol?: string,
 ) {
   const verificationStartedAt = performance.now();
   const positions = await signedLiveRequest<LivePositionRiskRow[]>(
     credentials,
     "GET",
     "/fapi/v3/positionRisk",
-    {},
+    symbol ? { symbol } : {},
     { protectiveClose: true },
   );
   if (!Array.isArray(positions.data))

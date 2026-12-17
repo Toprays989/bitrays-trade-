@@ -11,7 +11,9 @@ test('real DESK exit reuses one fresh position read and durably claims the ID be
     assert.equal(orders.length,1);assert.equal(orders[0].params.positionSide,'LONG');
     assert.equal(orders[0].params.side,'SELL');assert.equal(orders[0].params.quantity,'2');
     assert.equal(f.calls.filter(c=>c.path==='/fapi/v3/positionRisk').length,1);
-    const t=s.lastExitExecution;assert.equal(t.outcome,'ACKNOWLEDGED');assert.equal(t.verificationSource,'PREPARED');
+    assert.equal(f.calls.find(c=>c.path==='/fapi/v3/positionRisk').params.symbol,'AAAUSDT');
+    assert.equal(f.calls.find(c=>c.path==='/fapi/v1/openOrders').params.symbol,'AAAUSDT');
+    const t=s.lastExitExecution;assert.ok(t.phasesMs.positionVerified<=t.phasesMs.exchangeBookReady);assert.ok(t.phasesMs.openOrdersVerified<=t.phasesMs.exchangeBookReady);assert.equal(t.outcome,'ACKNOWLEDGED');assert.equal(t.verificationSource,'PREPARED');
     assert.ok(t.appDispatchedAt>=t.decidedAt);assert.ok(t.decisionToAppDispatchMs>=t.phasesMs.ticketPersisted);
     assert.ok(t.proxyDispatchedAt>=t.appDispatchedAt);assert.equal(t.targetMs,20);
     await f.tick();assert.equal(f.state().leg,undefined);assert.equal(f.state().lastExitExecution.requestId,t.requestId);

@@ -170,9 +170,15 @@ export async function prepareExecution(
       );
   }
   const [book, orders] = await Promise.all([
-    getLiveAccountPositionSnapshots(keys),
+    getLiveAccountPositionSnapshots(keys, t.close ? symbol : undefined).then(book => {
+      exitTrace?.mark("positionVerified");
+      return book;
+    }),
     signedLiveRequest<unknown[]>(keys, "GET", "/fapi/v1/openOrders", {
       symbol,
+    }).then(orders => {
+      exitTrace?.mark("openOrdersVerified");
+      return orders;
     }),
   ]);
   exitTrace?.mark("exchangeBookReady");
