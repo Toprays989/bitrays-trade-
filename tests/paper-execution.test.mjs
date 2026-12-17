@@ -1,3 +1,4 @@
+import {gridProtectionPrices} from "../lib/desk-confirmed-order.ts";
 import test from "node:test";
 import paperLedgerReceipts from "../scripts/paper-ledger-receipts.cjs";
 import assert from "node:assert/strict";
@@ -168,5 +169,27 @@ test('BTC five-minute PAPER limit, direction, reservation, net trigger and final
   assert.ok(Math.abs(f.check().balance_usdt-10000-net)<1e-8);
   assert.equal(f.sqlite.prepare('select exit_reason from paper_orders order by id desc limit 1').get().exit_reason,reason);
   assert.equal(f.check().balance_usdt,f.check().available_balance_usdt);f.sqlite.close();
+ }
+});
+
+test("two grid fills rebase both displayed protection prices and DESK exits on the weighted entry",async()=>{
+ for(const side of ["LONG","SHORT"])for(const gain of [true,false]){
+  const {db,sqlite,position,check}=fixture();
+  const long=side==="LONG", first=long?99:101, second=long?97:103;
+  const confirmedOrder={source:"GRID",take:[{triggerPercent:8,closePercent:100,closeQuantity:3}],stop:[],hardStop:8,activation:0,giveback:0,cancelAfterMs:180000};
+  const policy={model:"CONFIRMED_DESK",quantity:3,leverage:2,minimum:.01,step:.01,notional:1,gridCells:[{price:first,size:1},{price:second,size:2}],confirmedOrder};
+  await executePaper(db,intent({sourceBusiness:"GRID",direction:side,quantity:3,exitPolicy:policy,orderType:"LIMIT",limitPrice:Math.max(first,second)}));
+  await runPaperCycle(db,marks(first));await runPaperCycle(db,marks(second));
+  const avg=(first+2*second)/3;
+  assert.equal(position().quantity,3);assert.equal(position().entry_price,avg);
+  const levels=gridProtectionPrices(confirmedOrder,avg,side,2);
+  const threshold=gain?levels.take[0]:levels.hardStop;
+  assert.equal(threshold,avg*(1+((long===gain)?0.04:-0.04)));
+  await runPaperCycle(db,marks((threshold+avg)/2));assert.equal(position().quantity,3);
+  await runPaperCycle(db,marks(threshold));await runPaperCycle(db,marks(threshold));
+  assert.equal(position(),undefined);
+  assert.equal(sqlite.prepare("select exit_reason from paper_positions").get().exit_reason,gain?"TAKE_PROFIT":"STOP_LOSS");
+  assert.equal(sqlite.prepare("select count(*) n from paper_fills").get().n,3);
+  const a=check();assert.equal(a.balance_usdt,a.available_balance_usdt);sqlite.close();
  }
 });

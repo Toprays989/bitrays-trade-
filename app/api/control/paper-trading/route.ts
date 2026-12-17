@@ -1,3 +1,4 @@
+import {gridProtectionPrices} from "../../../../lib/desk-confirmed-order";
 import {auditOrderPermissionFailure} from "../shared";
 import {auditOrder} from "../../../../lib/order-request-audit";
 import {allocateManualGridQuantity,buildManualGridLevels} from "../../../../lib/manual-entry-grid";
@@ -23,7 +24,13 @@ export async function GET(request:Request){
     ids.length?db.select().from(paperFills).where(and(eq(paperFills.ownerEmail,user.email),inArray(paperFills.paperAccountId,ids))).orderBy(desc(paperFills.createdAt)).limit(200):[],
     env.DB.prepare("SELECT seen,checked,errors FROM paper_runner_heartbeat WHERE id=1").first<{seen:number;checked:number;errors:number}>(),
   ]);
-  return Response.json({environment:"PAPER",accounts,orders,positions,fills,protection:{background:true,online:!!heartbeat&&Date.now()-heartbeat.seen<20000&&heartbeat.errors===0,...heartbeat}});
+  const managedPositions = positions.map(position => {
+    const policy = JSON.parse(position.exitPolicyJson);
+    if (policy?.model !== "CONFIRMED_DESK" || policy.confirmedOrder?.source !== "GRID") return position;
+    const prices = gridProtectionPrices(policy.confirmedOrder, position.entryPrice, position.direction, policy.leverage);
+    return {...position, gridProtection: true, takeProfitPlanJson: JSON.stringify(prices.take), stopLossPlanJson: JSON.stringify([...new Set([...prices.stop, prices.hardStop])])};
+  });
+  return Response.json({environment:"PAPER",accounts,orders,positions:managedPositions,fills,protection:{background:true,online:!!heartbeat&&Date.now()-heartbeat.seen<20000&&heartbeat.errors===0,...heartbeat}});
 }
 async function bodyOf(request:Request){
   paperCheck(request.headers.get("sec-fetch-site")!=="cross-site"&&request.headers.get("content-type")?.startsWith("application/json"),"请通过站内 JSON 请求操作虚拟盘");

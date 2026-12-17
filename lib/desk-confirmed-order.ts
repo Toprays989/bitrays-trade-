@@ -12,14 +12,27 @@ export type ConfirmedOrder = {
   analysisId?: number;
 };
 
-export function confirmedExit(p: Pick<Plan,"confirmedOrder"|"quantity">, leg: Leg, rule: Pick<Rule,"step"|"minimum"|"price"|"notional">, roe: number) {
+export function gridProtectionPrices(policy: ConfirmedOrder, entry: number, side: Leg["side"], leverage: number) {
+  const direction = side === "LONG" ? 1 : -1;
+  const price = (roe: number) => entry * (1 + direction * roe / (100 * leverage));
+  return {
+    take: policy.take.map(level => price(level.triggerPercent)),
+    stop: policy.stop.map(level => price(-level.triggerPercent)),
+    hardStop: price(-policy.hardStop),
+  };
+}
+
+export function confirmedExit(p: Pick<Plan,"confirmedOrder"|"quantity"|"leverage">, leg: Leg, rule: Pick<Rule,"step"|"minimum"|"price"|"notional">, roe: number) {
   const policy = p.confirmedOrder!;
   leg.peakRoe = Math.max(leg.peakRoe ?? roe, roe);
-  if (roe <= -policy.hardStop || (policy.giveback > 0 && leg.peakRoe >= policy.activation && roe <= leg.peakRoe-policy.giveback))
+  const grid = policy.source === "GRID" ? gridProtectionPrices(policy, leg.price, leg.side, p.leverage) : null;
+  const crossed = (target: number, gain: boolean) => (leg.side === "LONG") === gain ? rule.price >= target : rule.price <= target;
+  if ((grid ? crossed(grid.hardStop, false) : roe <= -policy.hardStop) || (policy.giveback > 0 && leg.peakRoe >= policy.activation && roe <= leg.peakRoe-policy.giveback))
     return { key: "STOP", size: leg.left };
   for (const [kind, levels] of [["LOSS",policy.stop],["GAIN",policy.take]] as const) {
     for (const [i, level] of levels.entries()) {
-      if ((kind==="LOSS" ? -roe : roe) < level.triggerPercent) break;
+      const reached = grid ? crossed((kind === "LOSS" ? grid.stop : grid.take)[i], kind === "GAIN") : (kind === "LOSS" ? -roe : roe) >= level.triggerPercent;
+      if (!reached) break;
       const key=kind+i;
       const planned=level.closeQuantity * leg.original / p.quantity;
       const booked=leg.confirmedExits?.[key] ?? 0;
