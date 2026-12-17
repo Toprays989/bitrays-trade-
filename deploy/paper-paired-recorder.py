@@ -13,6 +13,8 @@ lock = (directory / "recorder.lock").open("a")
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 config = json.loads((directory / "header.json").read_text())
 symbols = [rule["symbol"] for rule in config["rules"]]
+if "BTCUSDT" not in symbols:
+    symbols.append("BTCUSDT")  # Benchmark only. The trading universe stays pinned.
 
 
 def proxy_address():

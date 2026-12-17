@@ -62,13 +62,18 @@ for await(const r of records){
  if(reason)a.openOrders.set(key,{open:false,sym:x.sym,side:x.side,q,trigger:m.price,quoteAt:m.t,triggerAt:r.at,dispatchAt:r.at,reason,signal:x.signal});
  }
  }
+ const btcMark = fresh.get('BTCUSDT');
+ const btcSignal = btcMark && quickTrendSignal({
+   symbol:'BTCUSDT', price:btcMark.price, time:btcMark.t,
+   candles:candles.get('BTCUSDT')??[], rule:{quantityStep:0,minOrderQty:0,minNotionalUsdt:0}
+ },r.at);
  for(const sym of p.allowedSymbols){const m=fresh.get(sym),rule=ruleMap.get(sym);if(!m||!rule)continue;const sig=quickTrendSignal({symbol:sym,price:m.price,time:m.t,rule,candles:candles.get(sym)??[]},r.at);if(!sig)continue;
  const id=sym+':'+sig.candleAt,key=sym+':'+sig.direction;signals.add(id);
  for(const a of books){if(a.seen.has(id)||a.positions.has(key)||a.openOrders.has(key))continue;
  let q;try{q=strategyEntryQuantity(p.orderNotionalUsdt,m.price,rule,p.sizingMode,p.minimumOrderMultiplier);}catch{continue;}
  const ac=account(a),reserve=q*m.price/p.leverage*1.01;
  if(reserve+q*m.price*rate/1e4>ac.avail*(1-b.reserve_percent/100)||ac.gross+ac.res*p.leverage+q*m.price>p.maxGrossNotionalUsdt||(!ac.syms.has(sym)&&ac.syms.size>=p.maxPositions)||reserve>Math.min(ac.equity,b.equity_limit)*b.max_symbol_margin_percent/100||(a.peak-ac.equity)/a.peak*100>=b.daily_loss_limit_percent){a.denied.add(id);continue;}
- a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,structure:sig.structurePrice});
+ a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }
 const report=books.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
