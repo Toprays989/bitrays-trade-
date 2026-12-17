@@ -1,3 +1,5 @@
+import {auditOrderPermissionFailure} from "../shared";
+import {auditOrder} from "../../../../lib/order-request-audit";
 import {env} from "cloudflare:workers";
 import {confirmedPlan} from "../../../../lib/desk-confirmed-order";
 import {authorize} from "../../../../lib/desk-runner";
@@ -66,7 +68,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const user = await requirePermission(request, "trade:manual:create");
-  if (isResponse(user)) return user;
+  if (isResponse(user)) return auditOrderPermissionFailure(request,user,"LIVE");
+  return auditOrder(request,user.email,"LIVE",async()=>{
   const body = bodyObject(await request.json().catch(() => null));
   if (!body) return Response.json({ error: "请求体必须是 JSON 对象" }, { status: 400 });
   const accountId = typeof body.accountId === "string" ? body.accountId.trim() : "";
@@ -173,6 +176,7 @@ export async function POST(request: Request) {
     planId: plan.id, levelIndex: index, levelPrice: price, quantity: quantities[index], state: "ARMED" as const, updatedAt: now,
   }))).returning();
   return Response.json({ plan: { ...plan, levels }, readiness, contract }, { status: 201 });
+  });
 }
 
 export async function PATCH(request: Request) {

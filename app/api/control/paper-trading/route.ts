@@ -1,3 +1,5 @@
+import {auditOrderPermissionFailure} from "../shared";
+import {auditOrder} from "../../../../lib/order-request-audit";
 import {allocateManualGridQuantity,buildManualGridLevels} from "../../../../lib/manual-entry-grid";
 import {normalizeRiskLevelsForExecution,type ExecutableRiskLevel} from "../../../../lib/risk-grid";
 import { env } from "cloudflare:workers";
@@ -35,7 +37,8 @@ function key(body:Record<string,unknown>){
   paperCheck(typeof value==="string"&&/^[A-Za-z0-9:_-]{8,160}$/.test(value),"虚拟请求编号无效");return value;
 }
 export async function POST(request:Request){
-  const user=await requirePermission(request,"trade:manual:create");if(isResponse(user))return user;
+  const user=await requirePermission(request,"trade:manual:create");if(isResponse(user))return auditOrderPermissionFailure(request,user,"PAPER");
+  return auditOrder(request,user.email,"PAPER",async()=>{
   try{
     const body=await bodyOf(request),requestId=key(body);
     if(body.action==="EVALUATE_PROTECTION")return Response.json(await runPaperEngine(env.DB,user.email));
@@ -92,6 +95,7 @@ export async function POST(request:Request){
       protectionKey:JSON.stringify({tp,sl,take:body.takeProfitPlan??[],stop:body.stopLossPlan??[]})});
     return Response.json({environment:"PAPER",order:result.order&&{...result.order,clientOrderId:result.order.client_order_id},replayed:result.replayed},{status:201});
   }catch(error){return Response.json({environment:"PAPER",error:error instanceof Error?error.message:"虚拟执行失败"},{status:409});}
+  });
 }
 export async function PATCH(request:Request){
   const user=await requirePermission(request,"trade:manual:create");if(isResponse(user))return user;

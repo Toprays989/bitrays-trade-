@@ -1,4 +1,5 @@
 "use client";
+import {ORDER_PAGE_VERSION} from "../client/order-audit";
 
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -448,7 +449,7 @@ export function SemiAutoOpportunityView({
         const response = await fetch("/api/control/paper-trading", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "PLACE_ORDER",environment:"PAPER",requestId:`semi-confirm-${analysis.analysisRecordId}`, accountId: paperAccountId, symbol: plan.symbol, direction: plan.direction, orderType: plan.orderType, quantity: plan.quantity, limitPrice: plan.limitPrice,
+          body: JSON.stringify({ action: "PLACE_ORDER",entryPoint:"SEMI_AUTO",pageVersion:ORDER_PAGE_VERSION,environment:"PAPER",requestId:`semi-confirm-${analysis.analysisRecordId}`, accountId: paperAccountId, symbol: plan.symbol, direction: plan.direction, orderType: plan.orderType, quantity: plan.quantity, limitPrice: plan.limitPrice,
             takeProfitPlan:plan.takeProfitSteps.map(step=>plan.referencePrice*(1+(plan.direction==="LONG"?1:-1)*step.profitPercent/plan.leverage/100)),
             stopLossPlan:[plan.referencePrice*(1-(plan.direction==="LONG"?1:-1)*Math.abs(plan.stopLossRoePercent)/plan.leverage/100)],
             deskRisk:{leverage:plan.leverage,activation:plan.trailingActivationRoePercent,giveback:plan.trailingGivebackRoePoints,stop:Math.abs(plan.stopLossRoePercent),take:buildSemiAutoRiskLevels(plan as SemiAutoStoredPlan).takeProfits,cancelAfterMinutes:plan.cancelAfterMinutes},sourceBusiness: "SEMI_AUTO", strategyId: analysis.brain.id, brainKey: analysis.brain.brainKey, configVersion: analysis.brain.configVersion, analysisRecordId: analysis.analysisRecordId }),
@@ -487,7 +488,7 @@ export function SemiAutoOpportunityView({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          executionCenter:"DESK",
+          executionCenter:"DESK",environment:"LIVE",entryPoint:"SEMI_AUTO",pageVersion:ORDER_PAGE_VERSION,
           credentialId: credential.id,
           symbol: plan.symbol,
           positionSide: plan.direction,

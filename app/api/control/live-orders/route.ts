@@ -1,7 +1,9 @@
+import {auditOrderPermissionFailure} from "../shared";
+import {auditOrder} from "../../../../lib/order-request-audit";
 import {confirmedPlan} from "../../../../lib/desk-confirmed-order";
 import {admitConfirmedDesk} from "../../../../lib/desk-confirmed-admission";
 import { deskConflict } from "../../../../lib/desk-guard";
-import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import {
   contractSymbols,
@@ -25,7 +27,6 @@ import {
 import {
   cancelLiveOrder,
   queryLiveOrder,
-  submitLiveEntryOrder,
 } from "../../../../lib/execution/exchange-order-gateway";
 import { maximumAllowedLeverageFromError } from "../../../../lib/binance-leverage-error";
 import {
@@ -38,10 +39,8 @@ import {
   effectiveMarketMinimumOrderQuantity,
   effectiveMinimumOrderQuantity,
 } from "../../../../lib/order-quantity";
-import { buildEntryStructureBaseline, type EntryStructureBaseline } from "../../../../lib/entry-structure-baseline";
-import { nexusUnifiedMarketData } from "../../../../lib/nexus-unified-market-data-live";
+import type { EntryStructureBaseline } from "../../../../lib/entry-structure-baseline";
 import {
-  activateProtectionPlan,
   buildInstrumentId,
 } from "../../../../lib/position-protection-version";
 import { isResponse, requirePermission, writeAudit } from "../shared";
@@ -60,11 +59,9 @@ import {
 } from "../../../../lib/nexus-semi-auto-confirmation";
 import { liveEntryClientOrderIds } from "../../../../lib/live-order-idempotency";
 import { findBlockingOpenSymbolPosition } from "../../../../lib/position-exposure";
-import { observeExecutionQuote } from "../../../../lib/execution-quote-shadow-store";
 import { AUTOMATED_STRATEGY_LEVERAGE } from "../../../../lib/liquidation-trend-config";
 import {
   maximumConfiguredStopRoePercent,
-  withCapitalPreservationStop,
 } from "../../../../lib/capital-preservation-stop";
 import { chunkSqlQueryValues } from "../../../../lib/sql-query-batching";
 import { normalizeRiskLevelsForExecution } from "../../../../lib/risk-grid";
@@ -739,9 +736,7 @@ export async function PATCH(request: Request) {
   });
 }
 
-async function createLiveOrder(request: Request) {
-  const user = await requirePermission(request, "trade:live_order:create");
-  if (isResponse(user)) return user;
+async function createLiveOrder(request: Request,user:import("../shared").AuthorizedUser) {
   if (!isSecureCredentialRequest(request))
     return Response.json(
       {
@@ -767,8 +762,10 @@ async function createLiveOrder(request: Request) {
     trailingStopPercent?: number;
     cancelAfterMinutes?: number;
     orderContext?: unknown;
+    environment?:"PAPER"|"LIVE";
     executionCenter?: "DESK";
   };
+  if(body.environment!==undefined&&body.environment!=="LIVE")return Response.json({error:"实盘入口拒绝虚拟盘订单"},{status:409});
   if ("testOnly" in body)
     return Response.json(
       { error: "生产下单接口不接受测试订单参数" },
@@ -1171,6 +1168,7 @@ async function createLiveOrder(request: Request) {
         },
         { status: 409 },
       );
+    if(duplicate.status==="REJECTED")return Response.json({error:parsedResponse(duplicate.responseJson).error??"原请求已拒绝",duplicate:true,order:{clientOrderId,status:"REJECTED"}},{status:409});
     return Response.json({
       order: {
         ...duplicate,
@@ -1215,28 +1213,6 @@ async function createLiveOrder(request: Request) {
       },
       { status: 409 },
     );
-  let manualEntryStructureBaseline: EntryStructureBaseline | null = null;
-  if (!orderContext) {
-    try {
-      const fiveMinute = await nexusUnifiedMarketData.closedCandles({
-        symbol,
-        interval: "5m",
-        limit: 80,
-      });
-      manualEntryStructureBaseline = buildEntryStructureBaseline({
-        eventTimeMs: Date.now(),
-        capturedAtMs: Date.now(),
-        candles: fiveMinute.rows.map((row) => ({
-          ...row,
-          closeTime: row.openTime + 5 * 60_000 - 1,
-        })),
-      });
-    } catch {
-      // The manual order keeps its explicit TP/SL protection. A later
-      // historical backfill may reconstruct this exact pre-entry structure,
-      // but missing structure can never fabricate a disciplinary exit.
-    }
-  }
   if (
     orderType === "LIMIT" &&
     Math.abs(body.price! - requestedPrice) / requestedPrice > 0.2
@@ -1447,7 +1423,7 @@ async function createLiveOrder(request: Request) {
       { status: 409 },
     );
   }
-  if(body.executionCenter==="DESK"){
+  {
     try{
       const policy={source:orderContext?"SEMI_AUTO" as const:"MANUAL" as const,take:executableTakeProfitPlan.levels,stop:executableStopLossPlan.levels,
         hardStop:capitalPreservationStopRoePercent??stopLossPlan[stopLossPlan.length-1].triggerPercent,activation:trailingActivationPercent,giveback:trailingStopPercent,
@@ -1457,669 +1433,14 @@ async function createLiveOrder(request: Request) {
       return await admitConfirmedDesk(user.email,plan,clientOrderId,executionReferencePrice,semiAutoAnalysis?semiAutoConfirmationExpiresAt(semiAutoAnalysis.createdAt):null);
     }catch(error){return Response.json({error:error instanceof Error?error.message:"DESK 未接受委托"},{status:409});}
   }
-  const now = new Date();
-  let [event] = await db
-    .insert(liveOrderEvents)
-    .values({
-      ownerEmail: user.email,
-      accountId: credential.accountId,
-      credentialId: credential.id,
-      clientOrderId,
-      symbol,
-      side,
-      positionSide: body.positionSide!,
-      orderType,
-      quantity: body.quantity!,
-      referencePrice: executionReferencePrice,
-      estimatedNotional: executionReferencePrice * body.quantity!,
-      testOnly: false,
-      status: "PENDING",
-      responseJson: JSON.stringify({ requestedLeverage: body.leverage }),
-      createdAt: now,
-      updatedAt: now,
-    })
-    .onConflictDoNothing()
-    .returning();
-  if (!event) {
-    [event] = await db
-      .select()
-      .from(liveOrderEvents)
-      .where(
-        and(
-          eq(liveOrderEvents.ownerEmail, user.email),
-          eq(liveOrderEvents.accountId, credential.accountId),
-          eq(liveOrderEvents.credentialId, credential.id),
-          eq(liveOrderEvents.clientOrderId, clientOrderId),
-        ),
-      )
-      .limit(1);
-    if (!event)
-      return Response.json(
-        {
-          error: "订单幂等编号发生冲突，订单尚未发送，请重新确认后提交",
-          code: "IDEMPOTENCY_CONFLICT",
-          orderSubmitted: false,
-        },
-        { status: 409 },
-      );
-    const sameConcurrentRequest =
-      event.symbol === symbol &&
-      event.positionSide === body.positionSide &&
-      event.side === side &&
-      event.orderType === orderType &&
-      Math.abs(event.quantity - body.quantity!) <= 1e-12 &&
-      (orderType !== "LIMIT" ||
-        Math.abs(event.referencePrice - body.price!) <= 1e-12);
-    if (!sameConcurrentRequest)
-      return Response.json(
-        {
-          error: "该订单幂等编号正用于不同的下单参数，订单尚未重复发送",
-          code: "IDEMPOTENCY_KEY_REUSED",
-          orderSubmitted: false,
-        },
-        { status: 409 },
-      );
-    if (
-      orderContext &&
-      semiAutoAnalysis?.liveOrderEventId !== event.id
-    )
-      return Response.json(
-        {
-          error: "该半自动订单正在确认，请刷新订单列表，勿重复下单",
-          code: "SEMI_AUTO_ORDER_IN_PROGRESS",
-          orderSubmitted: false,
-        },
-        { status: 409 },
-      );
-    return Response.json({
-      order: {
-        ...event,
-        responseJson: undefined,
-        response: parsedResponse(event.responseJson),
-      },
-      duplicate: true,
-      pending: event.status === "PENDING",
-    });
-  }
-  if (orderContext) {
-    const linked = await db
-      .update(semiAutoAnalyses)
-      .set({
-        liveOrderEventId: event.id,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(semiAutoAnalyses.id, orderContext.analysisRecordId),
-          isNull(semiAutoAnalyses.liveOrderEventId),
-        ),
-      )
-      .returning({ id: semiAutoAnalyses.id });
-    if (!linked.length) {
-      await db
-        .update(liveOrderEvents)
-        .set({
-          status: "REJECTED",
-          responseJson: JSON.stringify({
-            error: "SEMI_AUTO_ANALYSIS_ALREADY_CONSUMED",
-          }),
-          updatedAt: new Date(),
-        })
-        .where(eq(liveOrderEvents.id, event.id));
-      return Response.json(
-        { error: "该半自动分析已被其他订单使用，请重新分析" },
-        { status: 409 },
-      );
-    }
-  }
-  await observeExecutionQuote({
-    recordKey: `ENTRY:${event.id}`,
-    quoteRole: "ENTRY",
-    liveOrderEventId: event.id,
-    clientOrderId,
-    ownerEmail: user.email,
-    accountId: credential.accountId,
-    strategyId: orderContext?.strategyId ?? null,
-    traceId: null,
-    origin: orderContext ? "SEMI_AUTO" : "MANUAL",
-    symbol,
-    side,
-    positionSide: body.positionSide!,
-    actualOrderType: orderType,
-    actualRequestedPrice: executionReferencePrice,
-    decisionMarkPrice: requestedPrice,
-    executableReferencePrice: requestedPrice,
-    priceTickSize: allowedSymbol.priceTickSize,
-    atr5m: orderContext?.entryStructureBaseline?.atr5m ??
-      manualEntryStructureBaseline?.atr5m ?? null,
-    prospectiveNotionalUsdt: notional,
-  });
-  let confirmedFillRecoveryPayload: Record<string, unknown> | null = null;
-  try {
-    const result = await submitLiveEntryOrder(credentials, {
-      symbol,
-      side,
-      positionSide: body.positionSide!,
-      quantity: body.quantity!,
-      clientOrderId,
-      leverage: body.leverage!,
-      orderType,
-      price: body.price,
-      timeInForce: orderType === "LIMIT" ? "GTC" : undefined,
-      positionMode,
-      requireExactLeverage: true,
-    });
-    const effectiveLeverage = result.timing.confirmedLeverage;
-    let execution: Awaited<ReturnType<typeof queryLiveOrder>>["data"] =
-      result.data;
-    let executedQuantity = Number(execution.executedQty) || 0;
-    let executedPrice = Number(execution.avgPrice) || 0;
-    if (
-      execution.status !== "FILLED" ||
-      executedQuantity <= 0 ||
-      executedPrice <= 0
-    ) {
-      try {
-        const queried = await queryLiveOrder(credentials, symbol, clientOrderId);
-        execution = queried.data;
-        executedQuantity = Number(execution.executedQty) || 0;
-        executedPrice =
-          Number(execution.avgPrice) ||
-          (executedQuantity > 0
-            ? Number(
-                ("cumQuote" in execution ? execution.cumQuote : 0) || 0,
-              ) / executedQuantity
-            : 0);
-      } catch {
-        // The submit response remains the best available exchange evidence.
-        // Never substitute the requested quantity for an unverified fill.
-      }
-    }
-    const response = safeResponse(execution);
-    const manualPendingEntry = {
-      version: 1,
-      orderOrigin: orderContext ? "SEMI_AUTO" : "MANUAL",
-      opportunityContext: orderContext,
-      entryStructureBaseline:
-        orderContext?.entryStructureBaseline ?? manualEntryStructureBaseline,
-      leverage: effectiveLeverage,
-      requestedLeverage: body.leverage,
-      takeProfits: executableTakeProfitPlan.levels,
-      stopLosses: executableStopLossPlan.levels,
-      notionalExitPolicy: executableTakeProfitPlan.exitPolicy,
-      trailingActivationPercent,
-      trailingStopPercent,
-      dynamicProfitProtectionEnabled: trailingStopPercent > 0,
-      capitalPreservationStopRoePercent,
-      minOrderQty: allowedSymbol.minOrderQty,
-      quantityStep: allowedSymbol.quantityStep,
-    };
-    if (
-      orderType === "LIMIT" &&
-      String(execution.status ?? "").toUpperCase() !== "FILLED"
-    ) {
-      const expiresAt = new Date(
-        now.getTime() + cancelAfterMinutes * 60_000,
-      );
-      const [pending] = await db
-        .update(liveOrderEvents)
-        .set({
-          exchangeOrderId: String(execution.orderId || "") || null,
-          status: liveOrderStatusFromExchange(
-            execution.status,
-            executedQuantity,
-          ),
-          responseJson: JSON.stringify({
-            ...response,
-            timeInForce: "GTC",
-            expiresAt: expiresAt.toISOString(),
-            manualPendingEntry: {
-              ...manualPendingEntry,
-              expiresAt: expiresAt.toISOString(),
-            },
-          }),
-          updatedAt: new Date(),
-        })
-        .where(eq(liveOrderEvents.id, event.id))
-        .returning();
-      await writeAudit(
-        user,
-        "LIVE_LIMIT_ORDER_PENDING",
-        "live_order",
-        String(event.id),
-        {
-          accountId: credential.accountId,
-          clientOrderId,
-          symbol,
-          side,
-          quantity: body.quantity,
-          limitPrice: body.price,
-          exchangeStatus: execution.status,
-          expiresAt: expiresAt.toISOString(),
-        },
-      );
-      return Response.json(
-        {
-          pending: true,
-          message: `限价单已挂入 Binance；${cancelAfterMinutes} 分钟未成交将自动撤单`,
-          requestedLeverage: body.leverage,
-          effectiveLeverage,
-          leverageAdjusted: effectiveLeverage !== body.leverage,
-          order: { ...pending, responseJson: undefined, response },
-        },
-        { status: 202 },
-      );
-    }
-    if (executedQuantity <= 0 || executedPrice <= 0) {
-      const [unknown] = await db
-        .update(liveOrderEvents)
-        .set({
-          exchangeOrderId: String(execution.orderId || "") || null,
-          status: "EXECUTION_UNKNOWN",
-          responseJson: JSON.stringify({
-            ...response,
-            manualPendingEntry,
-          }),
-          updatedAt: new Date(),
-        })
-        .where(eq(liveOrderEvents.id, event.id))
-        .returning();
-      await writeAudit(
-        user,
-        "LIVE_ENTRY_EXECUTION_UNKNOWN",
-        "live_order",
-        String(event.id),
-        {
-          accountId: credential.accountId,
-          clientOrderId,
-          symbol,
-          side,
-          requestedQuantity: body.quantity,
-          exchangeStatus: execution.status,
-          exchangeOrderId: execution.orderId,
-        },
-      );
-      return Response.json(
-        {
-          error:
-            "Binance 已接收下单请求，但暂未返回可核验的真实成交数量或均价；系统未按请求数量虚构仓位，请先核对订单状态",
-          orderSubmitted: true,
-          order: { ...unknown, responseJson: undefined, response },
-        },
-        { status: 409 },
-      );
-    }
-    const filledQuantity = executedQuantity;
-    const entryPrice = executedPrice;
-    const filledTakeProfitPlan = normalizeRiskLevelsForExecution({
-      levels: takeProfitPlan.map((item) => ({
-        triggerPercent: item.triggerPercent,
-        closePercent: item.closePercent,
-        closeQuantity: Number(item.closeQuantity),
-      })),
-      totalQuantity: filledQuantity,
-      minQuantity: allowedSymbol.minOrderQty,
-      quantityStep: allowedSymbol.quantityStep,
-      referencePrice: entryPrice,
-      minNotionalUsdt: allowedSymbol.minNotionalUsdt,
-    });
-    const filledStopLossPlan = dynamicStopEnabled
-      ? { levels: [] as typeof filledTakeProfitPlan.levels }
-      : normalizeRiskLevelsForExecution({
-          levels: effectiveStopLossPlan.map((item) => ({
-            triggerPercent: item.triggerPercent,
-            closePercent: item.closePercent,
-            closeQuantity: Number(item.closeQuantity),
-          })),
-          totalQuantity: filledQuantity,
-          minQuantity: allowedSymbol.minOrderQty,
-          quantityStep: allowedSymbol.quantityStep,
-          referencePrice: entryPrice,
-          minNotionalUsdt: allowedSymbol.minNotionalUsdt,
-        });
-    const confirmedManualPendingEntry = {
-      ...manualPendingEntry,
-      takeProfits: filledTakeProfitPlan.levels,
-      stopLosses: filledStopLossPlan.levels,
-      notionalExitPolicy: filledTakeProfitPlan.exitPolicy,
-    };
-    confirmedFillRecoveryPayload = {
-      ...response,
-      manualPendingEntry: confirmedManualPendingEntry,
-      exchangeFillConfirmedAt: new Date().toISOString(),
-    };
-    let position: typeof livePositions.$inferSelect | undefined;
-    try {
-      const positionOpenedAt = new Date();
-      const positionHandoff = buildFilledPositionHandoff({
-        origin: "MANUAL",
-        sourceEventId: event.id,
-        lifecycleId: event.lifecycleId,
-        entryDecisionHandoffJson: event.entryDecisionHandoffJson,
-        symbol,
-        positionSide: body.positionSide!,
-        quantity: filledQuantity,
-        entryPrice,
-        leverage: effectiveLeverage,
-        filledAt: positionOpenedAt,
-      });
-      [position] = await db
-        .insert(livePositions)
-        .values({
-        ownerEmail: user.email,
-        accountId: credential.accountId,
-        credentialId: credential.id,
-        sourceEventId: event.id,
-        positionHandoffKey: positionHandoff.handoffKey,
-        positionHandoffVersion: FILLED_POSITION_HANDOFF_CONTRACT_VERSION,
-        positionHandoffJson: JSON.stringify(positionHandoff),
-        symbol,
-        instrumentId: allowedSymbol.instrumentId ??
-          buildInstrumentId({ symbol }),
-        instrumentRuleVersion: allowedSymbol.ruleVersion,
-        positionSide: body.positionSide!,
-        quantity: filledQuantity,
-        entryPrice,
-        markPrice: entryPrice,
-        leverage: effectiveLeverage,
-        riskPlanJson: JSON.stringify(activateProtectionPlan({ plan:
-          withCapitalPreservationStop({
-          calculationMode: "ROE",
-          orderOrigin: orderContext ? "SEMI_AUTO" : "MANUAL",
-          opportunityContext: orderContext,
-          entryStructureBaseline:
-            orderContext?.entryStructureBaseline ??
-            manualEntryStructureBaseline,
-          dynamicProfitProtectionEnabled: trailingStopPercent > 0,
-          takeProfits: filledTakeProfitPlan.levels,
-          stopLosses: filledStopLossPlan.levels,
-          notionalExitPolicy: filledTakeProfitPlan.exitPolicy,
-          }, capitalPreservationStopRoePercent), nowMs: Date.now() })),
-        trailingActivationPercent,
-        trailingStopPercent,
-        favorablePrice: entryPrice,
-        status: "OPEN",
-        openedAt: positionOpenedAt,
-        updatedAt: positionOpenedAt,
-        })
-        .onConflictDoNothing()
-        .returning();
-      if (!position) {
-        [position] = await db
-          .select()
-          .from(livePositions)
-          .where(eq(livePositions.sourceEventId, event.id))
-          .limit(1);
-      }
-    } catch {
-      // Binance has already confirmed the fill. A transient local ledger
-      // failure is recovered by live-risk; it must never relabel the exchange
-      // fill as rejected or invite the operator to submit a duplicate order.
-      position = undefined;
-    }
-    const filledResponse = {
-      ...response,
-      manualPendingEntry,
-      positionPersistence: position
-        ? {
-            state: "BOUND",
-            positionId: position.id,
-            resolvedAt: new Date().toISOString(),
-          }
-        : {
-            state: "PENDING_RECOVERY",
-            detectedAt: new Date().toISOString(),
-          },
-    };
-    const [updated] = await db
-      .update(liveOrderEvents)
-      .set({
-        exchangeOrderId:
-          "orderId" in response && response.orderId
-            ? String(response.orderId)
-            : null,
-        status: "FILLED",
-        responseJson: JSON.stringify(filledResponse),
-        updatedAt: new Date(),
-      })
-      .where(eq(liveOrderEvents.id, event.id))
-      .returning();
-    if (!position) {
-      try {
-        await writeAudit(
-          user,
-          "LIVE_FILLED_POSITION_RECOVERY_PENDING",
-          "live_order",
-          String(event.id),
-          {
-            accountId: credential.accountId,
-            clientOrderId,
-            exchangeOrderId: updated.exchangeOrderId,
-            symbol,
-            positionSide: body.positionSide,
-            executedQuantity: filledQuantity,
-            entryPrice,
-          },
-        );
-      } catch {
-        // The FILLED ledger row is authoritative; audit failure must not alter
-        // exchange execution truth or prevent the recovery loop from running.
-      }
-      return Response.json(
-        {
-          pending: true,
-          message:
-            "Binance 已确认成交，订单状态已完整记录；本地仓位正在自动恢复，请勿重复下单",
-          order: {
-            ...updated,
-            responseJson: undefined,
-            response: filledResponse,
-          },
-          mode: "LIVE",
-          requestedLeverage: body.leverage,
-          effectiveLeverage,
-          leverageAdjusted: effectiveLeverage !== body.leverage,
-        },
-        { status: 202 },
-      );
-    }
-    try {
-      const snapshot = await getLivePositionSnapshot(
-        credentials,
-        symbol,
-        body.positionSide!,
-      );
-      if (
-        snapshot.quantity > 0 &&
-        snapshot.entryPrice > 0 &&
-        snapshot.markPrice > 0
-      ) {
-        const aggregateBasis = {
-          entryPrice: snapshot.entryPrice,
-          markPrice: snapshot.markPrice,
-          leverage:
-            Number.isFinite(snapshot.leverage) && snapshot.leverage > 0
-              ? snapshot.leverage
-              : effectiveLeverage,
-          liquidationPrice: Number.isFinite(snapshot.liquidationPrice)
-            ? snapshot.liquidationPrice > 0
-              ? snapshot.liquidationPrice
-              : null
-            : position.liquidationPrice,
-          liquidationPriceRaw: snapshot.liquidationPriceRaw,
-          liquidationPriceStatus: snapshot.liquidationPriceStatus,
-          liquidationPriceObservedAt: new Date(
-            snapshot.liquidationPriceObservedAt,
-          ),
-          favorablePrice: snapshot.markPrice,
-          updatedAt: new Date(),
-        };
-        await db
-          .update(livePositions)
-          .set(aggregateBasis)
-          .where(
-            and(
-              eq(livePositions.ownerEmail, user.email),
-              eq(livePositions.accountId, credential.accountId),
-              eq(livePositions.credentialId, credential.id),
-              eq(livePositions.symbol, symbol),
-              eq(livePositions.positionSide, body.positionSide!),
-              inArray(livePositions.status, ["OPEN", "EXECUTION_UNKNOWN"]),
-            ),
-          );
-        if (Number.isFinite(snapshot.leverage) && snapshot.leverage > 0) {
-          // Binance USDⓈ-M leverage is symbol-wide, including LONG and SHORT
-          // legs in hedge mode.
-          await db.update(livePositions).set({
-            leverage: snapshot.leverage,
-            updatedAt: new Date(),
-          }).where(and(
-            eq(livePositions.ownerEmail, user.email),
-            eq(livePositions.accountId, credential.accountId),
-            eq(livePositions.credentialId, credential.id),
-            eq(livePositions.symbol, symbol),
-            inArray(livePositions.status, ["OPEN", "EXECUTION_UNKNOWN"]),
-          ));
-        }
-        position = { ...position, ...aggregateBasis };
-      }
-    } catch {
-      // The periodic live-risk reconciliation repeats this exchange-basis
-      // synchronization. A transient snapshot failure must not turn a
-      // confirmed Binance fill into an HTTP error.
-    }
-    try {
-      await writeAudit(
-        user,
-        "SUBMIT_LIVE_ORDER",
-        "live_order",
-        String(event.id),
-        {
-          accountId: credential.accountId,
-          clientOrderId,
-          symbol,
-          side,
-          positionSide: body.positionSide,
-          orderType,
-          requestedPrice,
-          binancePositionMode: positionMode,
-          quantity: body.quantity,
-          requestedLeverage: body.leverage,
-          leverage: effectiveLeverage,
-          leverageAdjusted: effectiveLeverage !== body.leverage,
-          estimatedNotional: notional,
-          exchangeOrderId: updated.exchangeOrderId,
-          executionLatencyMs: "timing" in result ? result.timing.totalMs : null,
-        },
-      );
-    } catch {
-      // The order and position ledgers are already durable. Audit logging is
-      // best effort after a confirmed fill and cannot roll back execution.
-    }
-    return Response.json(
-      {
-        order: { ...updated, responseJson: undefined, response },
-        position,
-        mode: "LIVE",
-        requestedLeverage: body.leverage,
-        effectiveLeverage,
-        leverageAdjusted: effectiveLeverage !== body.leverage,
-      },
-      { status: 201 },
-    );
-  } catch (error) {
-    const known = error instanceof BinanceLiveError;
-    const exchangeFillConfirmed = confirmedFillRecoveryPayload !== null;
-    const status = exchangeFillConfirmed || (known && error.executionUnknown)
-      ? "EXECUTION_UNKNOWN"
-      : "REJECTED";
-    const message = known ? error.message : "Binance 实盘订单请求失败";
-    const maximumLeverage = maximumAllowedLeverageFromError(error);
-    const [currentOrder] = await db
-      .select()
-      .from(liveOrderEvents)
-      .where(eq(liveOrderEvents.id, event.id))
-      .limit(1);
-    if (currentOrder?.status === "FILLED") {
-      return Response.json(
-        {
-          pending: true,
-          orderSubmitted: true,
-          message:
-            "Binance 成交已经确认，订单状态已保留；本地后续数据正在自动核对，请勿重复下单",
-          order: { ...currentOrder, responseJson: undefined },
-        },
-        { status: 202 },
-      );
-    }
-    await db
-      .update(liveOrderEvents)
-      .set({
-        status,
-        responseJson: JSON.stringify({
-          ...(confirmedFillRecoveryPayload ?? {}),
-          error: message,
-          code: known ? error.code : undefined,
-          positionPersistence: exchangeFillConfirmed
-            ? {
-                state: "PENDING_RECOVERY",
-                detectedAt: new Date().toISOString(),
-              }
-            : undefined,
-        }),
-        updatedAt: new Date(),
-      })
-      .where(and(
-        eq(liveOrderEvents.id, event.id),
-        inArray(liveOrderEvents.status, [
-          "PENDING",
-          "NEW",
-          "PARTIALLY_FILLED",
-          "EXECUTION_UNKNOWN",
-        ]),
-      ));
-    try {
-      await writeAudit(
-        user,
-        exchangeFillConfirmed
-          ? "LIVE_FILLED_POSITION_RECOVERY_PENDING"
-          : "LIVE_ORDER_FAILED",
-        "live_order",
-        String(event.id),
-        { clientOrderId, status, error: message },
-      );
-    } catch {
-      // Status tracking is the primary ledger; audit failure is non-fatal.
-    }
-    if (exchangeFillConfirmed) {
-      return Response.json(
-        {
-          pending: true,
-          orderSubmitted: true,
-          executionUnknown: true,
-          message:
-            "Binance 成交已经确认，本地仓位正在自动恢复，请勿重复下单",
-        },
-        { status: 202 },
-      );
-    }
-    return Response.json(
-      {
-        error:
-          status === "EXECUTION_UNKNOWN"
-            ? "交易所返回执行状态未知，禁止重试；请立即到 Binance 核对订单"
-            : message,
-        executionUnknown: status === "EXECUTION_UNKNOWN",
-        maximumLeverage,
-      },
-      { status: known ? Math.min(Math.max(error.status, 400), 599) : 500 },
-    );
-  }
 }
 
 export async function POST(request: Request) {
+  const user=await requirePermission(request,"trade:live_order:create");
+  if(isResponse(user))return auditOrderPermissionFailure(request,user,"LIVE");
+  return auditOrder(request,user.email,"LIVE",async()=>{
   try {
-    return await createLiveOrder(request);
+    return await createLiveOrder(request,user);
   } catch (error) {
     const known = error instanceof BinanceLiveError;
     const maximumLeverage = maximumAllowedLeverageFromError(error);
@@ -2140,4 +1461,5 @@ export async function POST(request: Request) {
       },
     );
   }
+  });
 }

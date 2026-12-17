@@ -1,4 +1,5 @@
 "use client";
+import {ORDER_PAGE_VERSION} from "../client/order-audit";
 import { KrakenPaperBoard } from "./kraken-paper-board";
 
 /* eslint-disable react-hooks/set-state-in-effect -- board state mirrors local draft, pool hydration, and polling responses. */
@@ -342,6 +343,7 @@ function MiniCandleChart({
 }
 
 type ManualBoardProps = {
+  entryPoint?:"MANUAL_LEGACY"|"MANUAL_BOARD";
   tradingAccounts: TradingAccount[];
   exchangeCredentials: ExchangeCredential[];
   selectedAccountId: string;
@@ -374,7 +376,7 @@ function BinanceManualBoard({
   setToast,
   executionEnvironment = "LIVE",
   setExecutionEnvironment,
-  openKraken,
+  entryPoint="MANUAL_BOARD",openKraken,
 }: ManualBoardProps & { openKraken: () => void }) {
   const [windowCount, setWindowCount] = useState<4 | 5 | 6>(6);
   const [columns, setColumns] = useState<2 | 3>(3);
@@ -640,7 +642,7 @@ function BinanceManualBoard({
         const response = await fetch("/api/control/paper-trading", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "PLACE_ORDER", environment:"PAPER",requestId,accountId: paperAccountId, symbol, direction: side, orderType: "MARKET", quantity,takeProfitPercent:config.takeProfitPercent/leverage,stopLossPercent:config.stopLossPercent/leverage, sourceBusiness: config.gridEnabled?"GRID":"MANUAL_ORDER",grid:config.gridEnabled?{low:config.gridLowerPrice,high:config.gridUpperPrice,count:config.gridCount,hysteresisBps:config.gridHysteresisBps}:undefined,deskRisk:{leverage,activation:config.trailingEnabled?config.trailingActivationPercent:0,giveback:config.trailingEnabled?config.trailingDrawdownPercent:0,stop:Math.abs(config.stopLossPercent),take:[{triggerPercent:config.takeProfitPercent,closePercent:100,closeQuantity:quantity}]} }),
+          body: JSON.stringify({ action: "PLACE_ORDER", entryPoint:config.gridEnabled?"MANUAL_GRID":entryPoint,pageVersion:ORDER_PAGE_VERSION,environment:"PAPER",requestId,accountId: paperAccountId, symbol, direction: side, orderType: "MARKET", quantity,takeProfitPercent:config.takeProfitPercent/leverage,stopLossPercent:config.stopLossPercent/leverage, sourceBusiness: config.gridEnabled?"GRID":"MANUAL_ORDER",grid:config.gridEnabled?{low:config.gridLowerPrice,high:config.gridUpperPrice,count:config.gridCount,hysteresisBps:config.gridHysteresisBps}:undefined,deskRisk:{leverage,activation:config.trailingEnabled?config.trailingActivationPercent:0,giveback:config.trailingEnabled?config.trailingDrawdownPercent:0,stop:Math.abs(config.stopLossPercent),take:[{triggerPercent:config.takeProfitPercent,closePercent:100,closeQuantity:quantity}]} }),
         });
         const result = await readJsonResponse(response) as { error?: string; order?: { clientOrderId?: string } };
         if (!response.ok) throw new Error(result.error ?? "虚拟订单提交失败");
@@ -652,7 +654,7 @@ function BinanceManualBoard({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(config.gridEnabled ? {
-          executionCenter:"DESK",requestId,
+          executionCenter:"DESK",environment:"LIVE",entryPoint:"MANUAL_GRID",pageVersion:ORDER_PAGE_VERSION,requestId,
           accountId: selectedAccountId,
           credentialId: credential!.id,
           symbol,
@@ -669,7 +671,7 @@ function BinanceManualBoard({
           trailingActivationPercent: config.trailingEnabled ? config.trailingActivationPercent : 0,
           trailingStopPercent: config.trailingEnabled ? config.trailingDrawdownPercent : 0,
         } : {
-          executionCenter:"DESK",
+          executionCenter:"DESK",environment:"LIVE",entryPoint,pageVersion:ORDER_PAGE_VERSION,
           credentialId: credential!.id,
           symbol,
           positionSide: side,
@@ -692,7 +694,7 @@ function BinanceManualBoard({
         const armResponse = await fetch(result.deskPlanId?"/api/control/desk":"/api/control/manual-grid", {
           method: result.deskPlanId?"POST":"PATCH",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(result.deskPlanId?{id:result.deskPlanId,revision:1,action:"START",environment:"LIVE",confirmation:`LIVE ${selectedAccountId} ${symbol} START`}:{ id: result.plan.id, action: "ARM" }),
+          body: JSON.stringify(result.deskPlanId?{entryPoint:"MANUAL_GRID",pageVersion:ORDER_PAGE_VERSION,id:result.deskPlanId,revision:1,action:"START",environment:"LIVE",confirmation:`LIVE ${selectedAccountId} ${symbol} START`}:{ id: result.plan.id, action: "ARM" }),
         });
         const armResult = await readJsonResponse(armResponse) as { error?: string };
         if (!armResponse.ok) throw new Error(armResult.error ?? "网格计划已创建，但启动失败");

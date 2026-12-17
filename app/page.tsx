@@ -1,4 +1,5 @@
 "use client";
+import {ORDER_PAGE_VERSION} from "./client/order-audit";
 
 /* eslint-disable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps -- Workspace hydration and server refresh effects are intentionally keyed to explicit page/session transitions. */
 
@@ -4115,7 +4116,7 @@ function WorkspacePage({
 
   async function confirmManualOrder() {
     const draft = manualOrderConfirmation;
-    if (!draft || orderSubmitting) return;
+    if (!draft || orderSubmitting || executionEnvironment!=="LIVE") return;
     setOrderSubmitting(true);
     try {
       const currentMarkPrice = await fetchCurrentManualMarkPrice(draft.symbol);
@@ -4134,6 +4135,7 @@ function WorkspacePage({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          environment:executionEnvironment,entryPoint:"MANUAL_LEGACY",pageVersion:ORDER_PAGE_VERSION,
           credentialId: draft.credentialId,
           symbol: draft.symbol,
           positionSide: draft.positionSide,
@@ -4259,11 +4261,12 @@ function WorkspacePage({
 
   const localKraken = typeof window !== "undefined" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
-  if (active === "manual")
+  if (active === "manual" || (active === "manualLegacy" && executionEnvironment==="PAPER"))
     return (
       <>
       {localKraken && executionEnvironment === "LIVE" && <KrakenOrderControls />}
       <ManualOrderBoard
+        entryPoint={active==="manualLegacy"?"MANUAL_LEGACY":"MANUAL_BOARD"}
         tradingAccounts={tradingAccounts}
         exchangeCredentials={exchangeCredentials}
         selectedAccountId={orderAccountId}
@@ -11918,7 +11921,14 @@ function WorkspacePage({
 
 export default function Home() {
   const [active, setActive] = useState("overview");
-  const [executionEnvironment, setExecutionEnvironment] = useState<"LIVE" | "PAPER">("LIVE");
+  const [executionEnvironment, updateExecutionEnvironment] = useState<"LIVE" | "PAPER">("PAPER");
+  useEffect(() => {
+    try { if(localStorage.getItem("nexus.executionEnvironment")==="LIVE") updateExecutionEnvironment("LIVE"); } catch {}
+  }, []);
+  function setExecutionEnvironment(next:"PAPER"|"LIVE"){
+    try { localStorage.setItem("nexus.executionEnvironment",next); } catch {}
+    updateExecutionEnvironment(next);
+  }
   const [workspaceRefreshVersion, setWorkspaceRefreshVersion] = useState(0);
   const [openTabs, setOpenTabs] = useState<string[]>(["overview"]);
   const [collapsed, setCollapsed] = useState(false);

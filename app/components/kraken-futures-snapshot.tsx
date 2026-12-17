@@ -1,4 +1,5 @@
 "use client";
+import {ORDER_PAGE_VERSION} from "../client/order-audit";
 import { TradeRefresh } from "./trade-controls";
 
 import {deskGross} from "../../lib/desk-ledger";
@@ -143,7 +144,7 @@ export function KrakenFuturesSnapshot({ accountId }: { accountId: string }) {
         method: "POST",
         headers: { "content-type": "application/json" },
         signal: AbortSignal.timeout(15000),
-        body: JSON.stringify({
+        body: JSON.stringify({entryPoint:"KRAKEN_POSITION",pageVersion:ORDER_PAGE_VERSION,
           action,
           id: job.id,
           revision: job.revision,

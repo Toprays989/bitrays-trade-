@@ -1,3 +1,5 @@
+import {auditOrderPermissionFailure} from "../shared";
+import {auditOrder} from "../../../../lib/order-request-audit";
 import {readStrategyProfitPeriod} from "../../../../lib/strategy-profit-period";
 import {readDeskManagement} from "../../../../lib/desk-management-read-model";
 import { env } from "cloudflare:workers";
@@ -84,7 +86,8 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const user = await requirePermission(req, "trade:manual:create");
-  if (isResponse(user)) return user;
+  if (isResponse(user)) return auditOrderPermissionFailure(req,user,"LIVE");
+  return auditOrder(req,user.email,"LIVE",async()=>{
   if (
     !(await getSession(req, user.email)) ||
     !req.headers.get("content-type")?.startsWith("application/json") ||
@@ -368,4 +371,5 @@ export async function POST(req: Request) {
   } catch (e) {
     return reply({ error: safeMessage(e) }, 409);
   }
+  });
 }

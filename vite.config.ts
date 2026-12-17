@@ -45,6 +45,7 @@ export default defineConfig(async () => {
   const { cloudflare } = await import("@cloudflare/vite-plugin");
 
   return {
+    define:{__ORDER_PAGE_BUILD__:JSON.stringify(process.env.VITE_ORDER_PAGE_VERSION??"local")},
     server: isCodexSeatbeltSandbox
       ? { watch: { useFsEvents: false, usePolling: true } }
       : undefined,

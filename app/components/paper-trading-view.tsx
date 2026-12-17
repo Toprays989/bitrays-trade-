@@ -1,4 +1,5 @@
 "use client";
+import {ORDER_PAGE_VERSION} from "../client/order-audit";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createClientRequestId } from "../client/runtime";
@@ -108,7 +109,7 @@ export function PaperTradingView({ setToast }: { setToast: (message: string) => 
         <label className="field"><span>虚拟止盈 %（0 为关闭）</span><input type="number" min="0" max="99" step="any" value={takeProfitPercent} onChange={e=>setTakeProfitPercent(e.target.value)} /></label>
         <label className="field"><span>虚拟止损 %（0 为关闭）</span><input type="number" min="0" max="99" step="any" value={stopLossPercent} onChange={e=>setStopLossPercent(e.target.value)} /></label>
         {orderType === "LIMIT" && <label className="field"><span>限价</span><input type="number" min="0" step="any" value={limitPrice} onChange={(event) => setLimitPrice(event.target.value)} /></label>}
-        <button type="button" className="primary-btn" disabled={busy || !accountId || !protectionOnline} onClick={() => void submit({ action: "PLACE_ORDER", accountId, symbol, direction, orderType, quantity: Number(quantity), limitPrice: Number(limitPrice),takeProfitPercent:Number(takeProfitPercent),stopLossPercent:Number(stopLossPercent), sourceBusiness: "PAPER_TRADING" }, "虚拟订单已创建")}>创建虚拟订单</button>
+        <button type="button" className="primary-btn" disabled={busy || !accountId || !protectionOnline} onClick={() => void submit({ action: "PLACE_ORDER", pageVersion:ORDER_PAGE_VERSION,accountId, symbol, direction, orderType, quantity: Number(quantity), limitPrice: Number(limitPrice),takeProfitPercent:Number(takeProfitPercent),stopLossPercent:Number(stopLossPercent), sourceBusiness: "PAPER_TRADING" }, "虚拟订单已创建")}>创建虚拟订单</button>
       </div>
     </section>
     {editing&&<section className="panel" aria-label="虚拟持仓保护设置"><h3>{editing.symbol} 虚拟保护设置</h3><label className="field">止盈价（留空关闭）<input type="number" step="any" value={takePrice} onChange={e=>setTakePrice(e.target.value)} /></label><label className="field">止损价（留空关闭）<input type="number" step="any" value={stopPrice} onChange={e=>setStopPrice(e.target.value)} /></label><button disabled={busy} onClick={()=>void updatePaper({action:"UPDATE_PROTECTION",id:editing.id,revision:editing.revision,takeProfitPlan:takePrice?[Number(takePrice)]:[],stopLossPlan:stopPrice?[Number(stopPrice)]:[]},"虚拟保护已更新")}>保存虚拟保护</button><button onClick={()=>setEditing(null)}>取消</button></section>}

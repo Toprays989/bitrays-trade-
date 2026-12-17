@@ -1,4 +1,5 @@
 "use client";
+import {ORDER_PAGE_VERSION} from "../client/order-audit";
 import { TradeRefresh } from "./trade-controls";
 import { useEffect, useState, useRef } from "react";
 import type {
@@ -69,7 +70,7 @@ async function api<T>(path = "", body?: object): Promise<T> {
       ? {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
+          body: JSON.stringify({...body,entryPoint:"TRADING_DESK",pageVersion:ORDER_PAGE_VERSION}),
         }
       : {}),
   });

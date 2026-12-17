@@ -1,4 +1,5 @@
 "use client";
+import {ORDER_PAGE_VERSION} from "../client/order-audit";
 import { TradeRefresh } from "./trade-controls";
 import { useState, useEffect, type ReactNode } from "react";
 import { deskLedger } from "../../lib/desk-ledger";
@@ -55,7 +56,7 @@ export function DeskLedger({
     setClosing(job.id);
     try{
       const response=await fetch("/api/control/desk",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
-        action:"CLOSE",id:job.id,revision:job.revision,environment:"LIVE",legId:state.lastAt,expectedSize:leg.left,
+        entryPoint:"POSITION_DESK",pageVersion:ORDER_PAGE_VERSION,action:"CLOSE",id:job.id,revision:job.revision,environment:"LIVE",legId:state.lastAt,expectedSize:leg.left,
         confirmation:`LIVE ${config.accountId} ${config.symbol} CLOSE`
       })});
       const result=await response.json();

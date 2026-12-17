@@ -73,6 +73,13 @@ export async function requirePermission(request: Request, tag: PermissionTag): P
   return authorized;
 }
 
+// Preserve an authenticated operator for denied order requests without trusting a client identity.
+export async function auditOrderPermissionFailure(request:Request,denial:Response,environment:"PAPER"|"LIVE"){
+  const actor=await requireControlUser(request);
+  const {auditOrder}=await import("../../../lib/order-request-audit");
+  return auditOrder(request,isResponse(actor)?"UNAUTHENTICATED":actor.email,environment,async()=>denial);
+}
+
 export async function ensureSeedData() {
   const db = getDb();
   const existing = await db.select({ id: contractSymbols.id }).from(contractSymbols).limit(1);
