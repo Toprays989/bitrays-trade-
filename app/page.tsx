@@ -295,7 +295,7 @@ const menuGroups = [
   },
 ];
 
-const hiddenPageLabels: Record<string, string> = {};
+const hiddenPageLabels: Record<string, string> = { manualLegacy: "人工下单（兼容入口）" };
 
 const allPageIds = () => [
   ...menuGroups.flatMap((group) => group.items.map(([id]) => id)),
@@ -306,6 +306,7 @@ const pagePermissions: Record<string, string> = {
   overview: "trade:dashboard:view",
   market: "trade:dashboard:view",
   manual: "trade:manual:create",
+  manualLegacy: "trade:manual:create",
   handOrder: "trade:manual:create",
   gridOrder: "trade:automation:run",
   paperTrading: "trade:dashboard:view",
