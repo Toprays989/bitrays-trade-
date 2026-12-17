@@ -1,3 +1,4 @@
+import {readStrategyProfitPeriod} from "../../../../lib/strategy-profit-period";
 import {readDeskManagement} from "../../../../lib/desk-management-read-model";
 import { env } from "cloudflare:workers";
 import {assertStrategyDeskAction} from "../../../../lib/strategy-live-dispatch-guard";
@@ -48,6 +49,7 @@ export async function GET(req: Request) {
   const venue = params.get("venue"),
     symbol = params.get("symbol") ?? "";
   try {
+    if (params.has("ledger") && params.has("profitPeriod")) return reply(await readStrategyProfitPeriod(env.DB,user.email,params));
     if (venue) {
       check(isExchange(venue), "交易所无效");
       if (venue === "KRAKEN_FUTURES" && params.has("chart"))

@@ -1,6 +1,7 @@
 "use client";
 import { TradeRefresh } from "./trade-controls";
 
+import {StrategyProfitPeriod} from "./strategy-profit-period";
 import { DeskLedger } from "./desk-ledger";
 import { useMemo, useState, type ReactNode } from "react";
 import {
@@ -174,6 +175,7 @@ export function ProfitView({
 
   return (
     <div className="work-page position-history-page">
+      {deskLive && <StrategyProfitPeriod account={portfolioAccountFilter} />}
       {deskLive && <DeskLedger kind="profit" account={portfolioAccountFilter} filter={accountFilterControl} />}
       <section className="panel position-account-summary">
         <div className="position-account-name">
