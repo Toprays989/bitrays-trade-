@@ -32,7 +32,7 @@ export function deskProtectionView(job:DeskReadJob,now:number){
   profitAfterSeconds:policy?policy.profitAfterMs/1000:undefined,
   holdingSeconds:openedAt?Math.max(0,(now-openedAt)/1000):undefined,
   lastEvaluatedAt:s.observed??null,reason:s.trendExitReason??s.strategyExitReason??reason,trend,trendSettings:policy?.trend,
-  entryFees:c?.entryFeesUsdt,funding:c?.fundingUsdt,costObservedAt:c?.observedAt??null};
+  entryFees:c?.waitReason?undefined:c?.entryFeesUsdt,funding:c?.waitReason?undefined:c?.fundingUsdt,costObservedAt:c?.observedAt??null};
 }
 export async function readDeskManagement(db:PaperDb,owner:string,ledger=false,now=Date.now()){
  const [rows,heart]=await Promise.all([

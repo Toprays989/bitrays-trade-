@@ -11,7 +11,7 @@ export function parseTrendExitSettings(value:unknown):TrendExitSettings{
  if(p.finalTargetR<=p.firstTargetR)throw Error('最终止盈R必须大于首档止盈R');
  return Object.fromEntries(['mode',...ranges.map(x=>x[0])].map(k=>[k,p[k as keyof TrendExitSettings]])) as TrendExitSettings;
 }
-export type TrendExitState={samples?:{at:number;price:number}[];initialQuantity?:number;riskPerUnit?:number;peakNetPerUnit?:number;protectPrice?:number;weakSince?:number;firstTargetQuantity?:number;firstFilledQuantity?:number;splitSkipped?:boolean;phase?:string;trendBps?:number;netR?:number;netUsdt?:number;lastAt?:number};
+export type TrendExitState={costWaitingSince?:number;costWaitReason?:string;costCheck?:{publishedAt:number;evaluatedAt:number};costRecovery?:{reason:string;waitingSince:number;publishedAt:number;evaluatedAt:number};samples?:{at:number;price:number}[];initialQuantity?:number;riskPerUnit?:number;peakNetPerUnit?:number;protectPrice?:number;weakSince?:number;firstTargetQuantity?:number;firstFilledQuantity?:number;splitSkipped?:boolean;phase?:string;trendBps?:number;netR?:number;netUsdt?:number;lastAt?:number};
 export type TrendExitAction={kind:'STRUCTURE_INVALID'|'STOP'|'TREND_TP'|'TREND_EXIT';quantity:number;reason:string};
 export function trendExitDecision(input:{direction:'LONG'|'SHORT';entryPrice:number;price:number;quantity:number;originalQuantity:number;structurePrice:number;hardStopPrice:number;openedAt:number;now:number;settings:TrendExitSettings;costs?:PositionCosts;step:number;minimum:number;minNotional:number;allowProfit?:boolean},state:TrendExitState):TrendExitAction|null{
  const i=input,p=i.settings,sign=i.direction==='LONG'?1:-1;
@@ -31,7 +31,18 @@ export function trendExitDecision(input:{direction:'LONG'|'SHORT';entryPrice:num
  const strong=ready&&trendBps>=p.minTrendBps;
  if(strong||!ready)delete state.weakSince;else state.weakSince??=i.now;
  const c=i.costs,known=!!(c?.known&&c.observedAt<=i.now+2000&&i.now-c.observedAt<=90000&&c.observedAt>=Math.floor(i.now/3600000)*3600000&&[c.quantity,c.entryFeesUsdt,c.fundingUsdt].every(Number.isFinite)&&c.entryFeesUsdt>=0&&c.quantity>0&&Math.abs(c.quantity-i.quantity)<=Math.max(1e-12,i.quantity*1e-8));
- if(!known){delete state.netR;delete state.netUsdt;state.phase='费用待核对，风险保护继续';return null;}
+ if(!known){
+  state.costWaitingSince??=i.now;
+  state.costWaitReason=c?.waitReason??(!c?'等待首次费用快照':!c.known?'费用币种尚未折算':c.observedAt<Math.floor(i.now/3600000)*3600000?'等待本小时资金费核对':i.now-c.observedAt>90000?'费用快照已过期':Math.abs(c.quantity-i.quantity)>Math.max(1e-12,i.quantity*1e-8)?'成交数量与费用快照不一致':'费用快照无效');
+  delete state.netR;delete state.netUsdt;state.phase='费用待核对，风险保护继续';return null;
+ }
+ if(c?.publishedAt && c.publishedAt<=i.now && state.costCheck?.publishedAt!==c.publishedAt){
+  state.costCheck={publishedAt:c.publishedAt,evaluatedAt:i.now};
+  if(state.costWaitingSince!==undefined && c.publishedAt>=state.costWaitingSince){
+   state.costRecovery={reason:state.costWaitReason??'费用待核对',waitingSince:state.costWaitingSince,...state.costCheck};
+  }
+ }
+ delete state.costWaitingSince;delete state.costWaitReason;
  const rate=(p.exitFeeBps+p.slippageBps)/10000;
  const netPerUnit=sign*(i.price-i.entryPrice)-c!.entryFeesUsdt/i.quantity+c!.fundingUsdt/i.quantity-i.price*rate;
  state.netR=netPerUnit/state.riskPerUnit;state.netUsdt=netPerUnit*i.quantity;

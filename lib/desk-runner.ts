@@ -183,14 +183,14 @@ export function safeMessage(e: unknown) {
     ? message
     : "交易所连接或回报异常，请核对订单";
 }
-async function run(row: Row) {
+async function run(row: Row, costWake = false) {
   const { config: p, state: s } = unpack(row);
   const db = env.DB;
   const lock = await db
     .prepare(
-      "UPDATE desk_plans SET revision=revision+1,due=? WHERE id=? AND revision=? AND active=1 AND due<=?",
+      "UPDATE desk_plans SET revision=revision+1,due=? WHERE id=? AND revision=? AND active=1 AND (due<=? OR (?=1 AND due=updated+1500))",
     )
-    .bind(Date.now() + 60000, row.id, row.revision, Date.now())
+    .bind(Date.now() + 60000, row.id, row.revision, Date.now(),Number(costWake))
     .run();
   if (!lock.meta.changes) return;
   row.revision++;
@@ -376,6 +376,12 @@ async function run(row: Row) {
         : 1500,
   );
 }
+// Only advance the normal 1.5s idle position delay. A runner lease, manual
+// action, exchange ticket or error backoff must keep its existing schedule.
+export async function reevaluateDeskCosts(id:string){
+ const row=await env.DB.prepare("SELECT * FROM desk_plans WHERE id=? AND active=1 AND deleted=0 AND (due<=? OR due=updated+1500) AND json_extract(state,'$.leg') IS NOT NULL AND json_extract(state,'$.ticket') IS NULL AND json_extract(state,'$.protectionTicket') IS NULL AND json_extract(state,'$.native') IS NULL").bind(id,Date.now()).first<Row>();
+ if(row)await run(row,true);
+}
 export async function runDesk() {
   const now = Date.now();
   await env.DB.prepare(
@@ -388,6 +394,6 @@ export async function runDesk() {
   )
     .bind(now)
     .all<Row>();
-  await Promise.all(rows.results.map(run));
+  await Promise.all(rows.results.map(row=>run(row)));
   return rows.results.length;
 }

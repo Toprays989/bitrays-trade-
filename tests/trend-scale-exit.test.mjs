@@ -109,3 +109,20 @@ assert.deepEqual(JSON.parse(b.policy_json),{...policy,allowedSymbols:['AAVEUSDT'
   await assert.rejects(updateStrategySymbols(f.db,{owner:'owner',strategyId:1,expectedRevision:2,symbols:[]}),/品种/);
  }finally{f.sql.close();}
 });
+
+test('fee recovery measures first accepted evaluation and preserves protection during the wait',()=>{
+ const s={},unknown={...input().costs,known:false,waitReason:'资金费账单待发布'};
+ trendExitDecision(input({costs:unknown}),s);
+ assert.equal(s.costWaitReason,unknown.waitReason);
+ assert.equal(trendExitDecision(input({costs:unknown,price:98.5}),s).kind,'STOP');
+ const ready={...input().costs,publishedAt:clock+1100};
+ trendExitDecision(input({now:clock+1200,costs:{...ready,quantity:9}}),s);
+ assert.equal(s.costWaitingSince,clock);
+ assert.equal(s.costCheck,undefined);
+ trendExitDecision(input({now:clock+1300,costs:ready}),s);
+ assert.equal(s.costRecovery.evaluatedAt-ready.publishedAt,200);
+ assert.equal(s.costRecovery.waitingSince,clock);
+ assert.equal(s.costWaitingSince,undefined);
+ trendExitDecision(input({now:clock+2400,costs:ready}),s);
+ assert.equal(s.costCheck.evaluatedAt,clock+1300);
+});

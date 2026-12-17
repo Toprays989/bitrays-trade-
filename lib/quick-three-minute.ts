@@ -24,7 +24,7 @@ export function quickTrendSignal(row:QuickMarketRow,now=Date.now()):QuickSignal|
 }
 
 export type QuickExitPolicy={model:typeof QUICK_TREND_MODEL;structurePrice:number;profitAfterMs:number;profitWindowMs:number;exitFeeBps:number;slippageBps:number;trend?:TrendExitSettings};
-export type PositionCosts={entryFeesUsdt:number;fundingUsdt:number;quantity:number;observedAt:number;known:boolean};
+export type PositionCosts={entryFeesUsdt:number;fundingUsdt:number;quantity:number;observedAt:number;known:boolean;publishedAt?:number;waitReason?:string};
 export function quickExitReason(input:{direction:"LONG"|"SHORT";entryPrice:number;price:number;quantity:number;openedAt:number;policy:QuickExitPolicy;costs?:PositionCosts;now?:number}):"STRUCTURE_INVALID"|"STRATEGY_EXIT"|null{
  const {policy:p,price,direction}=input,now=input.now??Date.now();
  if(!Number.isFinite(p.structurePrice)||p.structurePrice<=0)throw Error("快单结构保护配置无效");
