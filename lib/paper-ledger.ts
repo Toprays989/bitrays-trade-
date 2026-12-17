@@ -2,6 +2,8 @@ import type { D1Database } from "@cloudflare/workers-types";
 import { paperCheck, paperLevels, paperTransition, type PaperDirection, type PaperPosition } from "./paper-execution-model.ts";
 import { checkEntryBudget, type ExitReason } from "./unified-trading-policy.ts";
 
+const paperLeverageSql = `CASE json_extract(exit_policy_json,\x27$.model\x27) WHEN \x27BTC_5M_MARGIN_PAPER\x27 THEN 5 WHEN \x27CONFIRMED_DESK\x27 THEN max(1,coalesce(json_extract(exit_policy_json,\x27$.leverage\x27),1)) ELSE 1 END`;
+
 export type PaperDb = Pick<D1Database, "prepare" | "batch">;
 export type PaperIntent = {
   owner: string; accountId: string; symbol: string; direction: PaperDirection;
@@ -17,7 +19,7 @@ export type PaperIntent = {
 };
 type Account = { id: number; owner_email: string; account_id: string; balance_usdt: number; fee_rate_bps: number; revision: number; status: string; max_open_positions:number;max_entry_notional_usdt:number;max_gross_notional_usdt:number };
 type ManagedPosition = PaperPosition & {symbol:string;manager_key:string;strategy_id:number|null;config_version:number|null;exit_policy_json:string};
-type Order = { id: number; owner_email: string; symbol: string; direction: PaperDirection; quantity: number; client_order_id: string; status: string; average_price: number; fee_usdt: number };
+type Order = { id: number; owner_email: string; symbol: string; direction: PaperDirection; quantity: number; filled_quantity:number; limit_price:number; client_order_id: string; status: string; average_price: number; fee_usdt: number };
 
 // This module only knows PAPER tables and supplied public quotes. No exchange
 // credential, exchange transport or LIVE order adapter is available here.
@@ -55,10 +57,11 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
     paperCheck(!directionalEntry || !p,"该策略同方向已有持仓，不能重复入场");
     const competing=await db.prepare("SELECT id FROM paper_orders WHERE paper_account_id=? AND symbol=? AND status='NEW' AND manager_key<>? LIMIT 1").bind(a.id,input.symbol,managerKey).first();
     paperCheck(!competing||manualOverride,"该合约已有其他管理者的挂单");
+    if(p&&!input.reason && (input.exitPolicy?.model==="CONFIRMED_DESK" || JSON.parse(p.exit_policy_json).model==="CONFIRMED_DESK"))paperCheck(!!input.pendingOrderId && p.direction===input.direction && p.exit_policy_json===JSON.stringify(input.exitPolicy),"同合约已有独立管理的 PAPER 持仓");
     if(p&&managerKey!=="MANUAL")paperCheck(p.config_version===input.configVersion,"已有仓位使用其他策略版本，不能混合加仓");
     if (input.reason) paperCheck(p && p.id === input.positionId && p.revision === input.positionRevision && p.direction !== input.direction && input.quantity <= p.quantity, "虚拟持仓已变化或已关闭");
     const pending = input.pendingOrderId ? await db.prepare("SELECT * FROM paper_orders WHERE id=? AND paper_account_id=? AND owner_email=? AND status='NEW'").bind(input.pendingOrderId, a.id, input.owner).first<Order>() : null;
-    if (input.pendingOrderId) paperCheck(pending && pending.symbol === input.symbol && pending.direction === input.direction && pending.quantity === input.quantity, "虚拟限价单已变化或已撤销");
+    if (input.pendingOrderId) paperCheck(pending && pending.symbol === input.symbol && pending.direction === input.direction && input.quantity <= pending.quantity-pending.filled_quantity+1e-12 && (managerKey==='MANUAL'||Math.abs(input.quantity-pending.quantity)<1e-12), "虚拟限价单已变化或已撤销");
     const queued = input.orderType === "LIMIT" && !pending;
     if (queued) paperCheck(Number.isFinite(input.limitPrice) && input.limitPrice! > 0, "虚拟限价无效");
     const delta = paperTransition(p, input.direction, input.quantity, input.price, a.fee_rate_bps);
@@ -68,18 +71,25 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
       if (p) margin -= p.quantity * p.entry_price;
       margin += p?.direction === input.direction ? delta.newQuantity * delta.newPrice : delta.left * (p?.entry_price ?? 0) + delta.newQuantity * input.price;
     }
-    const waiting = await db.prepare("SELECT coalesce(SUM(quantity*limit_price),0) value FROM paper_orders WHERE paper_account_id=? AND status='NEW' AND id<>? AND (?=0 OR symbol<>?)").bind(a.id, pending?.id ?? -1, Number(!!input.reason), input.symbol).first<{ value: number }>();
-    const reserved = margin + (waiting?.value ?? 0) + (queued ? input.quantity * input.limitPrice! : 0);
-    // Keep gross notional for exposure limits. Only this dedicated PAPER model reserves at 5x.
-    let leverageCredit=0;
-    if(input.exitPolicy?.model==="BTC_5M_MARGIN_PAPER" || positions.some(x=>JSON.parse(x.exit_policy_json).model==="BTC_5M_MARGIN_PAPER")){
-      const openCredit=positions.reduce((n,x)=>n+(JSON.parse(x.exit_policy_json).model==="BTC_5M_MARGIN_PAPER"?x.entry_price*x.quantity*.8:0),0);
-      leverageCredit=openCredit;
-      if(input.reason && p && JSON.parse(p.exit_policy_json).model==="BTC_5M_MARGIN_PAPER")leverageCredit-=delta.close*p.entry_price*.8;
-      else if(input.exitPolicy?.model==="BTC_5M_MARGIN_PAPER")leverageCredit+=input.quantity*(queued?input.limitPrice!:input.price)*.8;
+    const waiting = await db.prepare("SELECT coalesce(SUM((quantity-filled_quantity)*limit_price),0) value FROM paper_orders WHERE paper_account_id=? AND status='NEW' AND id<>? AND (?=0 OR symbol<>?)").bind(a.id, pending?.id ?? -1, Number(!!input.reason), input.symbol).first<{ value: number }>();
+    const remaining = pending ? Math.max(0,Number((pending.quantity-pending.filled_quantity-input.quantity).toFixed(12))) : 0;
+    const reserved = remaining*(pending?.limit_price??0) + margin + (waiting?.value ?? 0) + (queued ? input.quantity * input.limitPrice! : 0);
+    // Notional limits use full exposure. Available cash reserves the margin at the frozen leverage.
+    const creditRate=(policy:Record<string,unknown>)=>{
+      const leverage=policy.model==="BTC_5M_MARGIN_PAPER"?5:policy.model==="CONFIRMED_DESK"?Number(policy.leverage):1;
+      return Number.isFinite(leverage)&&leverage>=1?1-1/leverage:0;
+    };
+    const entryCredit=creditRate(input.exitPolicy??{});
+    let credit=positions.reduce((sum,x)=>sum+x.entry_price*x.quantity*creditRate(JSON.parse(x.exit_policy_json)),0);
+    if(queued)credit+=input.quantity*input.limitPrice!*entryCredit;
+    else{
+      if(p)credit-=delta.close*p.entry_price*creditRate(JSON.parse(p.exit_policy_json));
+      const added=p?.direction===input.direction?input.quantity:delta.newQuantity;
+      credit+=added*input.price*entryCredit;
     }
-    const pendingCredit=await db.prepare("SELECT coalesce(SUM(quantity*limit_price*.8),0) value FROM paper_orders WHERE paper_account_id=? AND status='NEW' AND id<>? AND (?=0 OR symbol<>?) AND json_extract(exit_policy_json,'$.model')='BTC_5M_MARGIN_PAPER'").bind(a.id,pending?.id??-1,Number(!!input.reason),input.symbol).first<{value:number}>();
-    const available = balance - reserved + leverageCredit + (pendingCredit?.value??0);
+    if(pending)credit+=remaining*pending.limit_price*entryCredit;
+    const waitingCredit=await db.prepare("SELECT coalesce(SUM((quantity-filled_quantity)*limit_price*(1.0-1.0/("+paperLeverageSql+"))),0) value FROM paper_orders WHERE paper_account_id=? AND status='NEW' AND id<>? AND (?=0 OR symbol<>?)").bind(a.id,pending?.id??-1,Number(!!input.reason),input.symbol).first<{value:number}>();
+    const available = balance-reserved+credit+(waitingCredit?.value??0);
     if(queued||(!input.reason&&delta.newQuantity>0)){
       const occupied=(await db.prepare("SELECT symbol FROM paper_positions WHERE paper_account_id=? AND status='OPEN' UNION SELECT symbol FROM paper_orders WHERE paper_account_id=? AND status='NEW'").bind(a.id,a.id).all<{symbol:string}>()).results;
       checkEntryBudget({notional:input.quantity*(queued?input.limitPrice!:input.price),grossNotional:reserved,positionCount:occupied.length,newSymbol:!occupied.some(x=>x.symbol===input.symbol),maxPositions:managerKey==="MANUAL"?a.max_open_positions:undefined,maxEntryNotional:a.max_entry_notional_usdt,maxGrossNotional:a.max_gross_notional_usdt});
@@ -109,17 +119,17 @@ export async function executePaper(db: PaperDb, input: PaperIntent) {
     if(input.managementState&&p)statements.push(q(`UPDATE paper_positions SET management_state_json=? WHERE id=? AND ${gate}`,[JSON.stringify(input.managementState),p.id,eventId]));
     if(input.reason)statements.push(q(`UPDATE paper_orders SET status='CANCELED',updated_at=? WHERE paper_account_id=? AND symbol=? AND direction=? AND manager_key=? AND status='NEW' AND ${gate}`,[now,a.id,input.symbol,p!.direction,p!.manager_key,eventId]));
     if (pending) {
-      statements.push(q(`UPDATE paper_orders SET status='FILLED',filled_quantity=quantity,average_price=?,fee_usdt=?,realized_pnl_usdt=?,position_id=?,updated_at=? WHERE id=? AND status='NEW' AND ${gate}`,
-        [input.price,delta.fee,delta.gross,p?.id??null,now,pending.id,eventId]));
+      statements.push(q(`UPDATE paper_orders SET status=?,average_price=(coalesce(average_price,0)*filled_quantity+?*?)/(filled_quantity+?),filled_quantity=filled_quantity+?,fee_usdt=fee_usdt+?,realized_pnl_usdt=realized_pnl_usdt+?,position_id=?,updated_at=? WHERE id=? AND status='NEW' AND ${gate}`,
+        [remaining?'NEW':'FILLED',input.price,input.quantity,input.quantity,input.quantity,delta.fee,delta.gross,p?.id??null,now,pending.id,eventId]));
     } else {
       statements.push(q(`INSERT INTO paper_orders(owner_email,paper_account_id,symbol,direction,order_type,quantity,limit_price,filled_quantity,average_price,status,source_business,strategy_id,brain_key,config_version,analysis_record_id,client_order_id,take_profit_plan_json,stop_loss_plan_json,position_id,exit_reason,realized_pnl_usdt,fee_usdt,created_at,updated_at)
         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${gate}`,
       [input.owner,a.id,input.symbol,input.direction,input.orderType??"MARKET",input.quantity,input.limitPrice??null,queued?0:input.quantity,queued?null:input.price,queued?"NEW":"FILLED",input.sourceBusiness??"PAPER_TRADING",input.strategyId??null,input.brainKey??null,input.configVersion??null,input.analysisRecordId??null,clientId,JSON.stringify(input.takeProfitPlan??[]),JSON.stringify(input.stopLossPlan??[]),p?.id??null,input.reason??(delta.close>0?"OPPOSITE_ORDER":null),queued?0:delta.gross,queued?0:delta.fee,now,now,eventId]));
     }
     if (!queued) {
-      statements.push(q(`INSERT INTO paper_fills(owner_email,paper_account_id,paper_order_id,symbol,direction,quantity,price,fee_usdt,created_at)
-        SELECT ?,?,id,?,?,?,?,?,? FROM paper_orders WHERE client_order_id=? AND ${gate}`,
-      [input.owner,a.id,input.symbol,input.direction,input.quantity,input.price,delta.fee,now,clientId,eventId]));
+      statements.push(q(`INSERT INTO paper_fills(owner_email,paper_account_id,paper_order_id,symbol,direction,quantity,price,fee_usdt,created_at,execution_event_id)
+        SELECT ?,?,id,?,?,?,?,?,?,? FROM paper_orders WHERE client_order_id=? AND ${gate}`,
+      [input.owner,a.id,input.symbol,input.direction,input.quantity,input.price,delta.fee,now,eventId,clientId,eventId]));
       if (p) {
         const same = p.direction === input.direction;
         const quantity = same ? delta.newQuantity : delta.left;
@@ -158,7 +168,7 @@ export async function changePaper(db:PaperDb, owner:string, action:"CANCEL_ORDER
   const writes=[q(`INSERT OR IGNORE INTO paper_execution_events(event_id,request_key,paper_account_id,client_order_id,intent_json,created_at) SELECT ?,?,?,?,?,? FROM paper_accounts WHERE id=? AND revision=?`,[event,requestKey,target.paper_account_id,target.client_order_id??`PAPER-CONTROL-${event}`,intentJson,now,target.paper_account_id,target.account_revision])];
   if(action==="CANCEL_ORDER")writes.push(q(`UPDATE paper_orders SET status='CANCELED',updated_at=? WHERE id=? AND status='NEW' AND ${gate}`,[now,id,event]));
   else writes.push(q(`UPDATE paper_positions SET take_profit_plan_json=?,stop_loss_plan_json=?,revision=revision+1,updated_at=? WHERE id=? AND status='OPEN' AND revision=? AND ${gate}`,[JSON.stringify(take),JSON.stringify(stop),now,id,target.revision,event]));
-  writes.push(q(`UPDATE paper_accounts SET revision=revision+1,updated_at=?,available_balance_usdt=balance_usdt-coalesce((SELECT SUM(quantity*entry_price/CASE WHEN json_extract(exit_policy_json,'$.model')='BTC_5M_MARGIN_PAPER' THEN 5 ELSE 1 END) FROM paper_positions WHERE paper_account_id=? AND status='OPEN'),0)-coalesce((SELECT SUM(quantity*limit_price/CASE WHEN json_extract(exit_policy_json,'$.model')='BTC_5M_MARGIN_PAPER' THEN 5 ELSE 1 END) FROM paper_orders WHERE paper_account_id=? AND status='NEW'),0) WHERE id=? AND ${gate}`,[now,target.paper_account_id,target.paper_account_id,target.paper_account_id,event]));
+  writes.push(q(`UPDATE paper_accounts SET revision=revision+1,updated_at=?,available_balance_usdt=balance_usdt-coalesce((SELECT SUM(quantity*entry_price/(${paperLeverageSql})) FROM paper_positions WHERE paper_account_id=? AND status='OPEN'),0)-coalesce((SELECT SUM((quantity-filled_quantity)*limit_price/(${paperLeverageSql})) FROM paper_orders WHERE paper_account_id=? AND status='NEW'),0) WHERE id=? AND ${gate}`,[now,target.paper_account_id,target.paper_account_id,target.paper_account_id,event]));
   const results=await db.batch(writes);
   paperCheck(results[0].meta.changes===1,"虚拟账户状态已变化，请使用原请求编号重试");
   return {replayed:false};

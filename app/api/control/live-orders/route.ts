@@ -1,3 +1,5 @@
+import {confirmedPlan} from "../../../../lib/desk-confirmed-order";
+import {admitConfirmedDesk} from "../../../../lib/desk-confirmed-admission";
 import { deskConflict } from "../../../../lib/desk-guard";
 import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import { getDb } from "../../../../db";
@@ -765,6 +767,7 @@ async function createLiveOrder(request: Request) {
     trailingStopPercent?: number;
     cancelAfterMinutes?: number;
     orderContext?: unknown;
+    executionCenter?: "DESK";
   };
   if ("testOnly" in body)
     return Response.json(
@@ -1011,8 +1014,6 @@ async function createLiveOrder(request: Request) {
       ),
     )
     .limit(1);
-  const conflict = credential && await deskConflict(user.email, credential.accountId, symbol);
-  if (conflict) return conflict;
   if (credential && credential.exchange !== "BINANCE_USDM")
     return Response.json({ error: "此入口仅支持币安合约，请使用手动下单" }, { status: 423 });
   if (!credential)
@@ -1176,9 +1177,12 @@ async function createLiveOrder(request: Request) {
         response: parsedResponse(duplicate.responseJson),
       },
       duplicate: true,
-      pending: duplicate.status === "PENDING",
+      deskPlanId: parsedResponse(duplicate.responseJson).deskPlanId,
+      pending: duplicate.status === "PENDING" || duplicate.status === "DESK_ACCEPTED",
     });
   }
+  const conflict = await deskConflict(user.email, credential.accountId, symbol);
+  if (conflict) return conflict;
   if (orderContext && semiAutoAnalysis?.liveOrderEventId)
     return Response.json(
       {
@@ -1441,6 +1445,16 @@ async function createLiveOrder(request: Request) {
       },
       { status: 409 },
     );
+  }
+  if(body.executionCenter==="DESK"){
+    try{
+      const policy={source:orderContext?"SEMI_AUTO" as const:"MANUAL" as const,take:executableTakeProfitPlan.levels,stop:executableStopLossPlan.levels,
+        hardStop:capitalPreservationStopRoePercent??stopLossPlan[stopLossPlan.length-1].triggerPercent,activation:trailingActivationPercent,giveback:trailingStopPercent,
+        cancelAfterMs:cancelAfterMinutes*60000,analysisId:orderContext?.analysisRecordId};
+      const plan=confirmedPlan({policy,accountId:credential.accountId,credentialId:credential.id,symbol,side:body.positionSide!,type:orderType,
+        quantity:body.quantity!,price:body.price??0,leverage:body.leverage!,cap:credential.maxOrderNotionalUsdt});
+      return await admitConfirmedDesk(user.email,plan,clientOrderId,executionReferencePrice,semiAutoAnalysis?semiAutoConfirmationExpiresAt(semiAutoAnalysis.createdAt):null);
+    }catch(error){return Response.json({error:error instanceof Error?error.message:"DESK 未接受委托"},{status:409});}
   }
   const now = new Date();
   let [event] = await db

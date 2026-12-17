@@ -1788,11 +1788,12 @@ export async function POST(request: Request) {
     }
   }
   const clientOrderId = `nqc_${position.id}_${body.idempotencyKey}`.slice(0, 36);
+  const manualExit = { actor: "MANUAL", user: user.email, requestedAt: Date.now(), requestId: clientOrderId };
   const leaseUntil = new Date(Date.now() + 30_000);
   // Manual reduce-only close is the highest-priority operation. It may take
   // over an ordinary inspection lease, while the pending-close CAS still
   // prevents two close orders from being submitted for the same position.
-  const [claimed] = await db.update(livePositions).set({ riskLeaseUntil: leaseUntil, pendingCloseClientOrderId: clientOrderId, pendingCloseReason: "MANUAL", pendingCloseQuantity: closeQuantity, pendingClosePlanJson: JSON.stringify({ orderType: body.orderType, price: body.orderType === "LIMIT" ? body.price : null, requestedQuantity: body.quantity, normalizedQuantity: closeQuantity, closeAll: body.closeAll === true }), lastError: null, updatedAt: new Date() }).where(and(eq(livePositions.id, position.id), eq(livePositions.status, "OPEN"), isNull(livePositions.pendingCloseClientOrderId))).returning();
+  const [claimed] = await db.update(livePositions).set({ riskLeaseUntil: leaseUntil, pendingCloseClientOrderId: clientOrderId, pendingCloseReason: "MANUAL", pendingCloseQuantity: closeQuantity, pendingClosePlanJson: JSON.stringify({ manualExit, orderType: body.orderType, price: body.orderType === "LIMIT" ? body.price : null, requestedQuantity: body.quantity, normalizedQuantity: closeQuantity, closeAll: body.closeAll === true }), lastError: null, updatedAt: new Date() }).where(and(eq(livePositions.id, position.id), eq(livePositions.status, "OPEN"), isNull(livePositions.pendingCloseClientOrderId))).returning();
   if (!claimed) return Response.json({ error: "该仓位正在执行其他风控或平仓操作，请稍后刷新" }, { status: 409 });
   await observeExecutionQuote({
     recordKey: `EXIT:${clientOrderId}`,
@@ -1895,7 +1896,7 @@ export async function POST(request: Request) {
           position.executedRiskPlanJson,
           position.trailingStopPercent,
         );
-    await db.insert(livePositionReductions).values({ positionId: position.id, lifecycleId: position.lifecycleId, ownerEmail: user.email, accountId: position.accountId, clientOrderId, exchangeOrderId: String(executionData.orderId), symbol: position.symbol, positionSide: position.positionSide, quantity: executedQuantity, exitPrice, realizedPnl, reason: "MANUAL", responseJson: JSON.stringify(attachReductionSettlement(executionData, settlement)), createdAt: new Date() });
+    await db.insert(livePositionReductions).values({ positionId: position.id, lifecycleId: position.lifecycleId, ownerEmail: user.email, accountId: position.accountId, clientOrderId, exchangeOrderId: String(executionData.orderId), symbol: position.symbol, positionSide: position.positionSide, quantity: executedQuantity, exitPrice, realizedPnl, reason: "MANUAL", responseJson: JSON.stringify({ ...attachReductionSettlement(executionData, settlement), manualExit }), createdAt: new Date() });
     const nextPositionVersion = position.positionVersion + 1;
     const nextProtectionVersion = position.protectionVersion + 1;
     const protectionUpdatedAt = new Date();
@@ -2020,7 +2021,7 @@ export async function POST(request: Request) {
       pendingCloseClientOrderId: unknown ? clientOrderId : null,
       pendingCloseReason: unknown ? "MANUAL" : null,
       pendingCloseQuantity: unknown ? closeQuantity : null,
-      pendingClosePlanJson: unknown ? JSON.stringify({ orderType: body.orderType, price: body.price ?? null }) : null,
+      pendingClosePlanJson: unknown ? JSON.stringify({ manualExit, orderType: body.orderType, price: body.price ?? null }) : null,
       lastError,
       updatedAt: new Date(),
     }).where(eq(livePositions.id, position.id));

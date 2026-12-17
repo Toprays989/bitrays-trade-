@@ -1,3 +1,9 @@
+import {env} from "cloudflare:workers";
+import {confirmedPlan} from "../../../../lib/desk-confirmed-order";
+import {authorize} from "../../../../lib/desk-runner";
+import {initialState} from "../../../../lib/desk-plan";
+import {deskRule} from "../../../../lib/desk-market";
+import {normalizeRiskLevelsForExecution,type ExecutableRiskLevel} from "../../../../lib/risk-grid";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import {
@@ -129,6 +135,31 @@ export async function POST(request: Request) {
   if (existing.length) return Response.json({ error: "同账户、同交易对、同方向已有未结束网格计划" }, { status: 409 });
 
   const now = new Date();
+  if(body.executionCenter==="DESK"){
+    try{
+      if(!user.permissions.includes("trade:automation:run") || credential.exchange!=="BINANCE_USDM")throw Error("未授权币安合约网格");
+      const id=String(body.requestId??"");
+      if(!/^[a-f0-9-]{36}$/.test(id))throw Error("网格请求编号无效");
+      const normalize=(rows:unknown[])=>{
+        const levels=rows as ExecutableRiskLevel[];
+        if(levels.some((x,i)=>![x.triggerPercent,x.closePercent,x.closeQuantity].every(v=>Number.isFinite(v)&&v>0)||x.closePercent>100||(i>0&&x.triggerPercent<=levels[i-1].triggerPercent)) || (levels.length&&levels.at(-1)?.closePercent!==100))throw Error("网格保护档位无效");
+        return normalizeRiskLevelsForExecution({levels,totalQuantity,minQuantity:contract.minOrderQty,quantityStep:contract.quantityStep,referencePrice:lowerPrice,minNotionalUsdt:contract.minNotionalUsdt}).levels;
+      };
+      const take=normalize(takeProfitPlan),stop=normalize(stopLossPlan);
+      const hardStop=capitalPreservationStopRoePercent??stop.at(-1)?.triggerPercent;
+      if(!take.length||!hardStop||!Number.isFinite(hardStop)||hardStop<=0)throw Error("网格需要止盈和本金保护止损");
+      const p=confirmedPlan({accountId,credentialId,symbol,side:positionSide,type:"MARKET",price:0,quantity:totalQuantity,leverage,cap:credential.maxOrderNotionalUsdt,
+        policy:{source:"GRID",take,stop,hardStop,activation:trailingActivationPercent,giveback:trailingStopPercent,cancelAfterMs:180000}});
+      p.mode="GRID";p.name="人工分档网格";p.cells=gridCount;p[positionSide]={enabled:true,low:lowerPrice,high:upperPrice,minShift:0,maxShift:0};
+      p.entryGrid={prices,quantities,hysteresisBps,expiresAt:expiresAtMs};
+      const rule=await deskRule(p.venue,p.symbol);
+      if(quantities.some(q=>q*Math.min(lowerPrice,rule.price)<contract.minNotionalUsdt || q*rule.price>p.cap))throw Error("网格单档名义价值超出合约或账户限额");
+      await authorize(user.email,p,undefined,false);
+      const state=initialState();state.paused=true;
+      await env.DB.prepare("INSERT INTO desk_plans(id,owner,account,symbol,credential_iv,config,state,active,due,updated) VALUES(?,?,?,?,?,?,?,0,?,?)").bind(id,user.email,accountId,symbol,credential.apiKeyIv,JSON.stringify(p),JSON.stringify(state),now.getTime(),now.getTime()).run();
+      return Response.json({deskPlanId:id,plan:{id}},{status:201});
+    }catch(error){return Response.json({error:error instanceof Error?error.message:"网格创建失败"},{status:409});}
+  }
   const [plan] = await db.insert(manualEntryGridPlans).values({
     ownerEmail: user.email, accountId, credentialId, symbol, positionSide,
     lowerPrice, upperPrice, gridCount, totalQuantity, quantityStep: contract.quantityStep,

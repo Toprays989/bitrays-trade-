@@ -4925,6 +4925,7 @@ async function reconcilePendingLivePositionClosures(
           reason,
           responseJson: JSON.stringify({
             ...attachReductionSettlement(result.data, settlement),
+            manualExit: reason === "MANUAL" ? pending.manualExit : undefined,
             structureExit: pending.structureExit === true,
             protectionTrigger:
               pendingEvidenceRisk.action === "REDUCE_PARTIAL"

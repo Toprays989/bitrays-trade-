@@ -1,3 +1,5 @@
+import {allocateManualGridQuantity,buildManualGridLevels} from "../../../../lib/manual-entry-grid";
+import {normalizeRiskLevelsForExecution,type ExecutableRiskLevel} from "../../../../lib/risk-grid";
 import { env } from "cloudflare:workers";
 import { and,desc,eq,inArray } from "drizzle-orm";
 import { getDb } from "../../../../db";
@@ -48,16 +50,42 @@ export async function POST(request:Request){
     paperCheck(heartbeat&&Date.now()-heartbeat.seen<20000&&heartbeat.errors===0,"后台虚拟保护未就绪，禁止新建虚拟订单");
     const symbol=String(body.symbol??"").trim().toUpperCase(),direction=body.direction as PaperDirection;
     paperCheck(/^[A-Z0-9]{2,25}USDT$/.test(symbol)&&["LONG","SHORT"].includes(direction),"虚拟交易对或方向无效");
-    const price=await paperMark(symbol),orderType=body.orderType;
-    paperCheck(orderType==="MARKET"||orderType==="LIMIT","虚拟委托类型无效");
-    const reference=orderType==="LIMIT"?Number(body.limitPrice):price;
+    const price=await paperMark(symbol);
+    paperCheck(body.orderType==="MARKET"||body.orderType==="LIMIT","虚拟委托类型无效");
+    let orderType:"MARKET"|"LIMIT"=body.orderType;
+    let reference=orderType==="LIMIT"?Number(body.limitPrice):price;
     let take=paperLevels(body.takeProfitPlan),stop=paperLevels(body.stopLossPlan);
     const tp=Number(body.takeProfitPercent??0),sl=Number(body.stopLossPercent??0),sign=direction==="LONG"?1:-1;
     paperCheck(Number.isFinite(tp)&&tp>=0&&tp<100&&Number.isFinite(sl)&&sl>=0&&sl<100,"虚拟止盈止损百分比无效");
     if(tp>0)take=[reference*(1+sign*tp/100)];
     if(sl>0)stop=[reference*(1-sign*sl/100)];
     paperCheck(take.every(v=>(v-reference)*sign>0)&&stop.every(v=>(v-reference)*sign<0),"止盈止损价格方向不正确");
-    const result=await executePaper(env.DB,{owner:user.email,accountId:String(body.accountId??"").trim().toUpperCase(),symbol,direction,quantity:Number(body.quantity),price,requestId,orderType,limitPrice:orderType==="LIMIT"?reference:undefined,takeProfitPlan:take,stopLossPlan:stop,
+    let exitPolicy: Record<string,unknown>|undefined;
+    if(body.deskRisk){
+      const risk=body.deskRisk as {leverage:number;activation:number;giveback:number;stop:number;take:ExecutableRiskLevel[];cancelAfterMinutes?:number};
+      const quantity=Number(body.quantity);
+      paperCheck(["MANUAL_ORDER","SEMI_AUTO","GRID"].includes(String(body.sourceBusiness)) && Number.isInteger(risk.leverage) && risk.leverage>=1 && risk.leverage<=125 &&
+        [risk.activation,risk.giveback,risk.stop].every(x=>Number.isFinite(x)&&x>=0) && risk.stop>0 && Array.isArray(risk.take) && risk.take.length>0 && risk.take.length<=10 &&
+        risk.take.every(x=>[x.triggerPercent,x.closePercent,x.closeQuantity].every(y=>Number.isFinite(y)&&y>0)),"PAPER 保护参数无效");
+      const rule=await env.DB.prepare("SELECT min_order_qty minimum,quantity_step step,min_notional_usdt notional,price_tick_size tick FROM contract_symbols WHERE symbol=? AND is_active=1").bind(symbol).first<{minimum:number;step:number;notional:number;tick:number}>();
+      paperCheck(rule && rule.step>0 && quantity>=rule.minimum && quantity*reference>=rule.notional && Math.abs(quantity/rule.step-Math.round(quantity/rule.step))<1e-8,"PAPER 合约数量规则不符");
+      const levels=normalizeRiskLevelsForExecution({levels:risk.take,totalQuantity:quantity,minQuantity:rule.minimum,quantityStep:rule.step,referencePrice:reference,minNotionalUsdt:rule.notional}).levels;
+      exitPolicy={model:"CONFIRMED_DESK",quantity,leverage:risk.leverage,...rule,confirmedOrder:{source:body.sourceBusiness==="GRID"?"GRID":body.sourceBusiness==="SEMI_AUTO"?"SEMI_AUTO":"MANUAL",take:levels,stop:[],hardStop:risk.stop,activation:risk.activation,giveback:risk.giveback,cancelAfterMs:(risk.cancelAfterMinutes||3)*60000}};
+      if(body.sourceBusiness==="GRID"){
+        const g=body.grid as {low:number;high:number;count:number;hysteresisBps:number};
+        const levels=buildManualGridLevels({lowerPrice:g.low,upperPrice:g.high,gridCount:g.count});
+        const sizes=allocateManualGridQuantity({totalQuantity:quantity,levelCount:g.count,quantityStep:rule.step});
+        const cells=levels.map((l,i)=>({price:Number((Math.round(l.price/rule.tick)*rule.tick).toPrecision(12)),size:sizes[i]}));
+        paperCheck(new Set(cells.map(c=>c.price)).size===cells.length && cells.every(c=>c.size>=rule.minimum&&c.size*c.price>=rule.notional),"网格单档不足或价位重复");
+        paperCheck(Number.isFinite(g.hysteresisBps)&&g.hysteresisBps>=0&&g.hysteresisBps<=1000,"网格回差无效");
+        if(direction==="LONG")cells.reverse();
+        paperCheck(direction==="LONG"?price>cells[0].price:price<cells[0].price,"本轮 PAPER 网格须从区间外开始，等待价格穿过首档");
+        exitPolicy.gridCells=cells;
+        orderType="LIMIT";reference=g.high;
+      }
+    }
+    paperCheck(!body.grid||exitPolicy?.gridCells,"PAPER 网格缺少保护配置");
+    const result=await executePaper(env.DB,{owner:user.email,accountId:String(body.accountId??"").trim().toUpperCase(),symbol,direction,quantity:Number(body.quantity),price,requestId,exitPolicy,orderType,limitPrice:orderType==="LIMIT"?reference:undefined,takeProfitPlan:take,stopLossPlan:stop,
       sourceBusiness:typeof body.sourceBusiness==="string"?body.sourceBusiness.slice(0,80):undefined,
       strategyId:Number.isInteger(body.strategyId)?Number(body.strategyId):undefined,brainKey:typeof body.brainKey==="string"?body.brainKey.slice(0,120):undefined,
       configVersion:Number.isInteger(body.configVersion)?Number(body.configVersion):undefined,analysisRecordId:Number.isInteger(body.analysisRecordId)?Number(body.analysisRecordId):undefined,

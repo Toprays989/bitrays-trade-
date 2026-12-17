@@ -71,7 +71,7 @@ export async function prepareExecution(
   const side =
     (t.side === "LONG") !== t.close ? ("BUY" as const) : ("SELL" as const);
   const type = t.limit ? ("LIMIT" as const) : ("MARKET" as const);
-  const adding = t.key === "ADD" && c.exchange === "KRAKEN_FUTURES" && !t.close;
+  const adding = t.key === "ADD" && (c.exchange === "KRAKEN_FUTURES" || !!p.entryGrid) && !t.close;
   const value = t.size * Math.max(r.price, t.limit ?? 0);
   check(
     c.exchange === p.venue &&
@@ -230,7 +230,7 @@ export async function prepareExecution(
   check(wallet.availableBalance > (value * 1.01) / p.leverage, "保证金不足");
   return () => runPreparedDeskEntry(async markOrderRequest => {
     try {
-      await signedLiveRequest(keys, "POST", "/fapi/v1/marginType", {
+      if(!p.confirmedOrder)await signedLiveRequest(keys, "POST", "/fapi/v1/marginType", {
         symbol,
         marginType: p.margin,
       });

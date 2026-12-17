@@ -1,3 +1,5 @@
+import {confirmedExit,type ConfirmedOrder} from "./desk-confirmed-order.ts";
+import type {Leg} from "./desk-plan.ts";
 import {trendExitDecision,type TrendExitState} from "./trend-scale-exit.ts";
 import type {QuickExitPolicy} from "./quick-three-minute.ts";
 import { closePaper,executePaper,changePaper,type PaperDb } from "./paper-ledger.ts";
@@ -7,7 +9,7 @@ import {QUICK_TREND_MODEL} from "./quick-three-minute.ts";
 
 export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Promise<Map<string,number>>,owner?:string){
   const pending=(await db.prepare(`SELECT o.*,a.account_id FROM paper_orders o JOIN paper_accounts a ON a.id=o.paper_account_id WHERE o.status='NEW' AND a.status='ACTIVE' AND (? IS NULL OR o.owner_email=?) ORDER BY o.updated_at,o.id LIMIT 100`).bind(owner??null,owner??null).all<{
-    id:number;owner_email:string;account_id:string;symbol:string;direction:PaperDirection;quantity:number;limit_price:number;take_profit_plan_json:string;stop_loss_plan_json:string;manager_key:string;strategy_id:number|null;config_version:number|null;exit_policy_json:string;
+    id:number;owner_email:string;account_id:string;symbol:string;direction:PaperDirection;quantity:number;filled_quantity:number;created_at:number;limit_price:number;take_profit_plan_json:string;stop_loss_plan_json:string;manager_key:string;strategy_id:number|null;config_version:number|null;exit_policy_json:string;
   }>()).results;
   const open=(await db.prepare("SELECT p.*,a.account_id FROM paper_positions p JOIN paper_accounts a ON a.id=p.paper_account_id WHERE p.status='OPEN' AND (? IS NULL OR p.owner_email=?) ORDER BY p.updated_at,p.id LIMIT 100").bind(owner??null,owner??null).all<PaperPosition&{symbol:string;owner_email:string;account_id:string;opened_at:number;manager_key:string;strategy_id:number|null;config_version:number|null;exit_policy_json:string;management_state_json?:string}>()).results;
   const marks=await readMarks([...new Set([...pending.map(o=>o.symbol),...open.map(p=>p.symbol)])]).catch(()=>new Map<string,number>());
@@ -24,6 +26,24 @@ export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Pro
         const policy=JSON.parse(p.exit_policy_json);policy.exitFeeBps=model==="BTC_5M_MARGIN_PAPER"?a?.fee_rate_bps:Math.max(policy.exitFeeBps,a?.fee_rate_bps??0);if(policy.trend)policy.trend.exitFeeBps=policy.exitFeeBps;
         p.exit_policy_json=JSON.stringify(policy);
         costs={known:!!entry&&entry.quantity>0,entryFeesUsdt:entry?entry.fees*p.quantity/entry.quantity:0,fundingUsdt:0,quantity:p.quantity,observedAt:Date.now()};
+      }
+      if(model==="CONFIRMED_DESK"){
+        const policy=JSON.parse(p.exit_policy_json) as {confirmedOrder:ConfirmedOrder;quantity:number;leverage:number;step:number;minimum:number;notional:number};
+        const memory=JSON.parse(p.management_state_json||"{}") as Pick<Leg,"peakRoe"|"confirmedExits">;
+        const original=p.quantity+Object.values(memory.confirmedExits??{}).reduce((n,q)=>n+q,0);
+        const leg:Leg={...memory,price:p.entry_price,original,left:p.quantity,side:p.direction,taken:0,trailing:false};
+        const roe=(price/p.entry_price-1)*(p.direction==="LONG"?1:-1)*policy.leverage*100;
+        const action=confirmedExit(policy,leg,{price,step:policy.step,minimum:policy.minimum,notional:policy.notional},roe);
+        if(action){
+          const exits={...leg.confirmedExits,[action.key]:(leg.confirmedExits?.[action.key]??0)+action.size};
+          await executePaper(db,{owner:p.owner_email,accountId:p.account_id,symbol:p.symbol,direction:p.direction==="LONG"?"SHORT":"LONG",
+            quantity:action.size,price,reason:action.key.startsWith("GAIN")?"TAKE_PROFIT":"STOP_LOSS",positionId:p.id,positionRevision:p.revision,
+            requestId:`DESK-${p.id}-${p.revision}-${action.key}`,managementState:{peakRoe:leg.peakRoe,confirmedExits:exits}});
+          closed++;
+        }else if(memory.peakRoe!==leg.peakRoe){
+          await db.prepare("UPDATE paper_positions SET management_state_json=?,revision=revision+1 WHERE id=? AND revision=? AND status='OPEN'").bind(JSON.stringify({...memory,peakRoe:leg.peakRoe}),p.id,p.revision).run();
+        }
+        continue;
       }
       let reason=decideManagedExit(p,price,Date.now(),costs);
       const frozen=JSON.parse(p.exit_policy_json) as QuickExitPolicy&{quantityRule?:{quantityStep:number;minOrderQty:number;minNotionalUsdt:number}};
@@ -54,14 +74,21 @@ export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Pro
     if(!await db.prepare("SELECT id FROM paper_orders WHERE id=? AND status='NEW'").bind(o.id).first())continue;
     try{
       const policy=JSON.parse(o.exit_policy_json);
-      if(policy.model==="BTC_5M_MARGIN_PAPER"&&Date.now()>=policy.expiresAt){await changePaper(db,o.owner_email,"CANCEL_ORDER",o.id,`EXPIRED-${o.id}`);continue;}
+      if((policy.model==="CONFIRMED_DESK"&&Date.now()>=o.created_at+policy.confirmedOrder.cancelAfterMs)||(policy.model==="BTC_5M_MARGIN_PAPER"&&Date.now()>=policy.expiresAt)){await changePaper(db,o.owner_email,"CANCEL_ORDER",o.id,`EXPIRED-${o.id}`);continue;}
       const frozenRevision=policy.entryBindingRevision;
       const binding=o.manager_key==="MANUAL"?null:await db.prepare("SELECT revision FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='PAPER' AND enabled=1 AND config_version=? AND revision=? AND EXISTS(SELECT 1 FROM json_each(policy_json,'$.allowedSymbols') WHERE value=?) AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')").bind(o.strategy_id,o.owner_email,o.account_id,o.config_version,Number.isInteger(frozenRevision)?frozenRevision:null,o.symbol).first<{revision:number}>();
       if(o.manager_key!=="MANUAL"&&!binding){await changePaper(db,o.owner_email,"CANCEL_ORDER",o.id,`PAUSED-LIMIT-${o.id}`);continue;}
       const price=marks.get(o.symbol);
       if(!price){errors++;continue;}
-      if(o.direction==="LONG"?price>o.limit_price:price<o.limit_price)continue;
-      await executePaper(db,{owner:o.owner_email,accountId:o.account_id,symbol:o.symbol,direction:o.direction,quantity:o.quantity,price,pendingOrderId:o.id,requestId:`LIMIT-${o.id}-FILL`,takeProfitPlan:JSON.parse(o.take_profit_plan_json),stopLossPlan:JSON.parse(o.stop_loss_plan_json),sourceBusiness:"PAPER_LIMIT",managerKey:o.manager_key,strategyId:o.strategy_id??undefined,configVersion:o.config_version??undefined,exitPolicy:JSON.parse(o.exit_policy_json),bindingRevision:binding?.revision});filled++;
+      let limit=o.limit_price,quantity=Number((o.quantity-o.filled_quantity).toFixed(12));
+      if(policy.gridCells){
+        let cumulative=0;
+        const cell=(policy.gridCells as {price:number;size:number}[]).find(c=>(cumulative+=c.size)>o.filled_quantity+1e-10);
+        if(!cell)continue;
+        limit=cell.price;quantity=Number((cumulative-o.filled_quantity).toFixed(12));
+      }
+      if(o.direction==="LONG"?price>limit:price<limit)continue;
+      await executePaper(db,{owner:o.owner_email,accountId:o.account_id,symbol:o.symbol,direction:o.direction,quantity,price,pendingOrderId:o.id,requestId:`LIMIT-${o.id}-FILL-${o.filled_quantity}`,takeProfitPlan:JSON.parse(o.take_profit_plan_json),stopLossPlan:JSON.parse(o.stop_loss_plan_json),sourceBusiness:"PAPER_LIMIT",managerKey:o.manager_key,strategyId:o.strategy_id??undefined,configVersion:o.config_version??undefined,exitPolicy:JSON.parse(o.exit_policy_json),bindingRevision:binding?.revision});filled++;
     }
     catch{if(await db.prepare("SELECT id FROM paper_orders WHERE id=? AND status='NEW'").bind(o.id).first())errors++;}
   }

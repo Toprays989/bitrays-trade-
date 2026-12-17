@@ -15,5 +15,5 @@ export function checkDeskDirectionalBook(input: {
     t.close&&s.ticket&&!s.ticket.close&&o.clientOrderId===s.ticket.id ||
     directional&&input.hedgeMode&&o.positionSide===(t.side==='LONG'?'SHORT':'LONG')&&input.peerClientIds.includes(o.clientOrderId??'')
   ),'币安已有未归属的同方向挂单');
-  check(t.close?own.length===1&&own[0].quantity===s.leg?.left:own.length===0,'币安当前方向的实际持仓与计划不符');
+  check((t.close||(p.entryGrid&&t.key==="ADD"))?own.length===1&&own[0].quantity===s.leg?.left:own.length===0,'币安当前方向的实际持仓与计划不符');
 }

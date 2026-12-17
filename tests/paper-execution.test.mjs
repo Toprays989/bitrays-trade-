@@ -1,4 +1,5 @@
 import test from "node:test";
+import paperLedgerReceipts from "../scripts/paper-ledger-receipts.cjs";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import { runPaperCycle } from "../lib/paper-engine.ts";
 function fixture(){
  const sqlite=new DatabaseSync(":memory:");
  sqlite.exec("CREATE TABLE strategies(id INTEGER PRIMARY KEY,status TEXT)");
- for(const f of ['0087_paper_trading_core.sql','0088_paper_protection_plans.sql','0096_paper_execution_ledger.sql','0097_unified_trading_pipeline.sql'])sqlite.exec(readFileSync('drizzle/'+f,'utf8'));
+ for(const f of ['0087_paper_trading_core.sql','0088_paper_protection_plans.sql','0096_paper_execution_ledger.sql','0097_unified_trading_pipeline.sql','0101_paper_trend_exit_state.sql','0105_paper_partial_fills.sql'])sqlite.exec(readFileSync('drizzle/'+f,'utf8'));
  sqlite.exec("INSERT INTO paper_accounts(owner_email,account_id,name,initial_balance_usdt,balance_usdt,available_balance_usdt,fee_rate_bps,ledger_opening_balance_usdt,created_at,updated_at) VALUES('owner','PAPER-TEST','test',10000,10000,10000,4,10000,0,0),('other','PAPER-OTHER','other',10000,10000,10000,4,10000,0,0)");
  let fail=-1;
  const db={prepare(sql){return {sql,values:[],bind(...values){return {...this,values};},async first(){return sqlite.prepare(this.sql).get(...this.values)??null;},async all(){return {results:sqlite.prepare(this.sql).all(...this.values)};},async run(){return {meta:sqlite.prepare(this.sql).run(...this.values)};}};},async batch(statements){sqlite.exec('BEGIN IMMEDIATE');try{const results=statements.map((s,i)=>{if(i===fail)throw Error('injected failure');return {meta:sqlite.prepare(s.sql).run(...s.values)};});sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
@@ -17,6 +18,66 @@ function fixture(){
  return {db,sqlite,position,check,setFailure:n=>{fail=n;}};
 }
 const intent=(extra={})=>({owner:'owner',accountId:'PAPER-TEST',symbol:'BTCUSDT',direction:'LONG',quantity:2,price:100,requestId:crypto.randomUUID(),...extra});
+for(const sourceBusiness of ["MANUAL_ORDER","SEMI_AUTO"]){
+ test(sourceBusiness+" partial receipt, duplicate, manual exit cancels remainder and settles both fees",async()=>{
+  const {db,sqlite,position,check}=fixture();
+  const base=intent({sourceBusiness,orderType:"LIMIT",limitPrice:100,exitPolicy:{model:"CONFIRMED_DESK",leverage:1,step:.01,minimum:.01,notional:1,confirmedOrder:{source:sourceBusiness==="SEMI_AUTO"?"SEMI_AUTO":"MANUAL",take:[],stop:[],hardStop:10,activation:0,giveback:0,cancelAfterMs:60000}}});
+  const {order}=await executePaper(db,base);
+  const fill={...base,orderType:"MARKET",pendingOrderId:order.id,quantity:.5,requestId:"match-000001"};
+  await executePaper(db,fill);
+  assert.equal((await executePaper(db,fill)).replayed,true);
+  await executePaper(db,{...fill,requestId:"match-000002",quantity:.25,price:98});
+  assert.equal(position().quantity,.75);
+  const partial=sqlite.prepare("select * from paper_orders where id=?").get(order.id);
+  assert.equal(partial.filled_quantity,.75);
+  assert.equal(sqlite.prepare("select count(*) n from paper_fills f join paper_execution_events e on f.execution_event_id=e.event_id").get().n,2);
+  assert.equal(partial.source_business,sourceBusiness);
+  assert.ok(Math.abs(partial.average_price-74.5/.75)<1e-10);
+  await closePaper(db,"owner",position().id,102,"MANUAL_CLOSE","exit-000001");
+  const receipts=paperLedgerReceipts(sqlite,0,Date.now());
+  assert.deepEqual(receipts,paperLedgerReceipts(sqlite,0,Date.now()));
+  assert.equal(receipts.fills.length,3);
+  assert.equal(receipts.refs.length,2);
+  assert.equal(receipts.refs[1].actor,"MANUAL");
+  assert.equal(receipts.refs[1].manualExit.user,"owner");
+  assert.equal(receipts.refs[1].source,sourceBusiness==="MANUAL_ORDER"?"MANUAL":"SEMI_AUTO");
+  assert.ok(Math.abs(receipts.fills.reduce((n,f)=>n+f.gross-f.fee,0)-1.9396)<1e-9);
+  const account=check();
+  assert.ok(Math.abs(account.balance_usdt-(10000+2-(74.5+76.5)*.0004))<1e-8);
+  assert.equal(account.balance_usdt,account.available_balance_usdt);
+  assert.equal(sqlite.prepare("select count(*) n from paper_fills").get().n,3);
+  assert.equal(sqlite.prepare("select status from paper_orders where id=?").get(order.id).status,"CANCELED");
+ });
+}
+test("confirmed DESK protects a partly filled order and settles the remaining position",async()=>{
+ const {db,sqlite,position,check}=fixture();
+ const policy={model:"CONFIRMED_DESK",quantity:2,leverage:1,step:.01,minimum:.01,notional:1,
+   confirmedOrder:{source:"SEMI_AUTO",take:[{triggerPercent:5,closeQuantity:1},{triggerPercent:10,closeQuantity:1}],stop:[],hardStop:10,activation:5,giveback:2,cancelAfterMs:60000}};
+ const base=intent({sourceBusiness:"SEMI_AUTO",orderType:"LIMIT",limitPrice:100,exitPolicy:policy});
+ const {order}=await executePaper(db,base);
+ await executePaper(db,{...base,pendingOrderId:order.id,orderType:"MARKET",quantity:1,requestId:"match-confirmed"});
+ assert.equal((await runPaperCycle(db,marks(106))).errors,0);
+ assert.equal(position().quantity,.5);
+ assert.equal((await runPaperCycle(db,marks(103))).errors,0);
+ assert.equal(position(),undefined);
+ const a=check(); assert.equal(a.balance_usdt,a.available_balance_usdt);
+ assert.ok(Math.abs(a.balance_usdt-10004.4182)<1e-8);
+ assert.equal(sqlite.prepare("SELECT count(DISTINCT execution_event_id) n FROM paper_fills").get().n,3);
+ sqlite.close();
+});
+test("PAPER grid books only crossed cells, retains the remaining reservation and releases it on manual close",async()=>{
+ const {db,sqlite,position,check}=fixture();
+ const policy={model:"CONFIRMED_DESK",quantity:2,leverage:2,minimum:.01,step:.01,notional:1,gridCells:[{price:99,size:1},{price:97,size:1}],
+ confirmedOrder:{source:"GRID",stop:[],take:[],hardStop:50,activation:0,giveback:0,cancelAfterMs:180000}};
+ await executePaper(db,intent({sourceBusiness:"GRID",exitPolicy:policy,orderType:"LIMIT",limitPrice:99}));
+ assert.equal((await runPaperCycle(db,marks(99))).filled,1);
+ assert.equal((await runPaperCycle(db,marks(99))).filled,0);
+ assert.equal(position().quantity,1);
+ await closePaper(db,"owner",position().id,101,"MANUAL_CLOSE","grid-test-close");
+ const a=check();assert.equal(a.available_balance_usdt,a.balance_usdt);
+ assert.ok(Math.abs(a.balance_usdt-10001.92)<1e-8);
+ assert.equal(paperLedgerReceipts(sqlite,0,Date.now()).refs[1].source,"GRID");sqlite.close();
+});
 const marks=price=>async()=>new Map([['BTCUSDT',price]]);
 
 test('PAPER open/add/partial reduce/close settles all gross PnL and fees with complete exit fills',async()=>{

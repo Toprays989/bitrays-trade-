@@ -241,12 +241,13 @@ async function run(row: Row, costWake = false) {
         settle(p, s, rule, result.filled, result.price, result.status);
         if (!s.leg) {
           delete s.forceClose;
+          delete s.manualExit;
           completeFlatPosition(p, s, rule);
         }
       } else if (!terminal &&
         ["NEW", "OPEN", "PARTIAL", "PARTIALLY_FILLED"].includes(result.status)
       ) {
-        if (t.cancel || result.filled > 0 || Date.now() - t.sent > 180000) {
+        if (t.cancel || result.filled > 0 || Date.now() - t.sent > (p.confirmedOrder?.cancelAfterMs || 180000)) {
           t.cancel = true;
           if (!(await save(row, s, 30000))) return;
           await cancelTicket(c, p, t);
@@ -354,7 +355,10 @@ async function run(row: Row, costWake = false) {
       if (rule) settle(p, s, rule, 0, 0, "REJECTED");
     }
     if (s.native && !s.native.orders.some((o) => o.sent)) delete s.native;
-    if (s.native && s.forceClose && !s.ticket && s.leg) delete s.forceClose;
+    if (s.native && s.forceClose && !s.ticket && s.leg) {
+      delete s.forceClose;
+      delete s.manualExit;
+    }
     delete s.addition;
     s.error = s.ticket
       ? "待核对，禁止重发 · " + safeMessage(e)

@@ -1,3 +1,5 @@
+import {evaluateManualGridTick,type ManualGridLevelState} from "./manual-entry-grid.ts";
+import {confirmedExit} from "./desk-confirmed-order.ts";
 import {trendExitDecision,type TrendExitState} from "./trend-scale-exit.ts";
 import type { AccountExchange } from "./account-exchange";
 import { positionRoePercent } from "./position-roe.ts";
@@ -25,6 +27,8 @@ export type Rule = {
   time: number;
 };
 export type Plan = {
+  entryGrid?: {prices:number[];quantities:number[];hysteresisBps:number;expiresAt:number|null};
+  confirmedOrder?: import("./desk-confirmed-order.ts").ConfirmedOrder;
   strategy?:{id:number;bindingRevision:number;configVersion:number;signalId:string;expiresAt:number;holdMs:number;deskPlanId?:string;exitPolicy?:QuickExitPolicy};
   mode: "MANUAL" | "GRID";
   venue: AccountExchange;
@@ -55,7 +59,10 @@ export type Plan = {
   SHORT: Band;
   cap: number;
 };
+export type ManualExitRequest = { actor: "MANUAL"; user: string; requestedAt: number; requestId: string };
 export type Ticket = {
+  exitActor?: "MANUAL" | "DESK" | "UNKNOWN";
+  manualExit?: ManualExitRequest;
   absenceEvidence?: import("./desk-missing-order.ts").OrderAbsenceEvidence;
   reconciliationFailures?: number;
   submissionFailureCode?: number;
@@ -76,6 +83,8 @@ export type Ticket = {
   basis?: number;
 };
 export type Leg = {
+  peakRoe?: number;
+  confirmedExits?: Record<string, number>;
   side: Direction;
   price: number;
   original: number;
@@ -86,6 +95,8 @@ export type Leg = {
   trailing: boolean;
 };
 export type State = {
+  entryGridLevels?:ManualGridLevelState[];
+  pendingCells?:number[];
   btcTrend?:BtcTrend|null;
   lastExitExecution?: import("./desk-execution-timing.ts").DeskExitExecutionTiming;
   trendExitState?:TrendExitState;
@@ -117,10 +128,13 @@ export type State = {
   error?: string;
   realizedGross?: number;
   forceClose?: boolean;
+  manualExit?: ManualExitRequest;
   addition?: { size: number; expires: number };
   previous?: number;
   observed?: number;
   history: {
+    manualExit?: ManualExitRequest;
+    exitActor?: Ticket["exitActor"];
     absenceEvidence?: Ticket["absenceEvidence"];
     submissionFailureCode?: number;
     exchangeId?: string;
@@ -350,6 +364,12 @@ export function checkAddition(p: Plan, s: State, r: Rule, size: number) {
     "加仓后总名义价值超过原单上限",
   );
 }
+function exitActor(s: State): Ticket["exitActor"] {
+  if (!s.forceClose) return "DESK";
+  if (s.manualExit) return "MANUAL";
+  return s.forceCloseReason || s.leg?.stopStarted ? "DESK" : "UNKNOWN";
+}
+
 export function nextTicket(
   p: Plan,
   s: State,
@@ -370,9 +390,33 @@ export function nextTicket(
   if(s.leg && p.strategy && p.venue==="BINANCE_USDM")s.btcTrend=r.btcTrend??null;
   const id = () => "nq" + crypto.randomUUID().replaceAll("-", "");
   if (s.native && !s.forceClose) return;
+  const grid=p.entryGrid;
+  if(grid && !s.paused){
+    if(grid.expiresAt && now>=grid.expiresAt){s.paused=true;s.pendingCells=[];if(!s.leg)s.done=true;}
+    else {
+      const levels=s.entryGridLevels??grid.prices.map((price,index)=>({price,index,state:"ARMED" as const,triggerCount:0}));
+      const tick=evaluateManualGridTick({levels,direction:p.side,currentPrice:r.price,previousPrice:fresh?prev??null:null,hysteresisBps:grid.hysteresisBps});
+      s.entryGridLevels=tick.levels;
+      s.pendingCells=[...(s.pendingCells??[]),...tick.triggers.map(t=>t.index)];
+    }
+  }
+  function gridEntry():Ticket|undefined{
+    if(!grid||s.paused||s.trendEntryPending||s.leg?.taken||s.leg?.confirmedExits&&Object.keys(s.leg.confirmedExits).length)return;
+    const cell=s.pendingCells?.shift();
+    if(cell===undefined)return;
+    const size=grid.quantities[cell];
+    if((s.leg?.left??0)+size>p.quantity+1e-10)return;
+    return {id:id(),side:p.side,size,close:false,key:s.leg?"ADD":"GRID"+cell,sent:now};
+  }
   if (s.leg) {
     const l = s.leg;
     const profit = rounded(positionRoePercent(l.price, r.price, p.leverage, l.side));
+    if(p.confirmedOrder){
+      const decision=s.forceClose||l.stopStarted ? {key:"STOP",size:l.left}:confirmedExit(p,l,r,profit);
+      if(!decision)return gridEntry();
+      s.pendingCells=undefined;
+      return {id:id(),...decision,close:true,side:l.side,sent:now,exitActor:exitActor(s),manualExit:s.forceClose?s.manualExit:undefined};
+    }
     const tp = targets(p);
     const last = l.taken >= tp.length - 1;
     if(p.strategy?.exitPolicy?.trend?.mode==="TREND_SCALE_OUT"){
@@ -382,7 +426,7 @@ export function nextTicket(
       if(!action)return;
       s.trendExitReason=action.reason;
       if(action.kind!=="TREND_TP")s.trendExitKey=action.kind;
-      return {id:id(),side:l.side,close:true,size:action.quantity,key:action.kind,sent:now};
+      return {id:id(),exitActor:exitActor(s),manualExit:s.forceClose ? s.manualExit : undefined,side:l.side,close:true,size:action.quantity,key:action.kind,sent:now};
     }
     const quickExit=s.strategyExitReason??(p.strategy?.exitPolicy?quickExitReason({direction:l.side,entryPrice:l.price,price:r.price,quantity:l.left,openedAt:s.strategyOpenedAt??s.lastAt??now,policy:p.strategy.exitPolicy,costs:s.strategyCosts,now}):null);
     if(quickExit)s.strategyExitReason=quickExit;
@@ -417,11 +461,14 @@ export function nextTicket(
       id: id(),
       side: l.side,
       close: true,
+      exitActor: exitActor(s),
+      manualExit: s.forceClose ? s.manualExit : undefined,
       size: stop ? l.left : (l.takeRemaining ?? (all ? l.left : part)),
       key: quickExit==="STRUCTURE_INVALID"?"STRUCTURE_INVALID":strategyExit ? "STRATEGY_EXIT" : stop ? "STOP" : "TP",
       sent: now,
     };
   }
+  if(grid)return gridEntry();
   if (p.at && now < p.at) return;
   if (p.at && now - p.at > 60000) throw new Error("定时任务已过期，未追单");
   let side = p.side,
@@ -484,6 +531,7 @@ export function settle(
   s.history = [
     {
       id: t.id,
+      ...(t.close ? { manualExit: t.manualExit, exitActor: t.exitActor } : {}),
       absenceEvidence: t.absenceEvidence?.confirmedAt ? t.absenceEvidence : undefined,
       submissionFailureCode: t.submissionFailureCode,
       requested: t.size,
@@ -499,7 +547,7 @@ export function settle(
           ? "策略退出"
           : s.forceClose
           ? "手动平仓"
-          : t.key === "TREND_TP"?"趋势首档止盈":t.key === "TREND_EXIT"?s.trendExitReason??"趋势退出":t.key === "TP"
+          : t.key.startsWith("GAIN")?"止盈":t.key.startsWith("LOSS")?"止损":t.key === "TREND_TP"?"趋势首档止盈":t.key === "TREND_EXIT"?s.trendExitReason??"趋势退出":t.key === "TP"
             ? "止盈"
             : "止损"
         : t.key === "ADD"
@@ -527,7 +575,11 @@ export function settle(
     check(l && !t.close && t.side === l.side, "加仓回报与持仓不符");
     const total = rounded(l.left + filled);
     l.price = rounded((l.price * l.left + price * filled) / total);
-    l.left = l.original = total;
+    if(p.confirmedOrder){
+      l.original=rounded(l.original+filled);
+      l.left=total;
+      if(t.key==="ADD")delete l.peakRoe;
+    }else l.left = l.original = total;
     s.lastAt = Math.max(Date.now(), (s.lastAt ?? 0) + 1);
     s.last = price;
   } else if (filled > 0 && !t.close) {
@@ -553,6 +605,10 @@ export function settle(
           (price - s.leg.price) * filled * (s.leg.side === "LONG" ? 1 : -1),
       );
     s.leg.left = rounded(s.leg.left - filled);
+    if(p.confirmedOrder && /^(GAIN|LOSS)\d+$/.test(t.key)){
+      const exits=s.leg.confirmedExits??={};
+      exits[t.key]=rounded((exits[t.key]??0)+filled);
+    }
     if(t.key==="TREND_TP"&&s.trendExitState)s.trendExitState.firstFilledQuantity=rounded((s.trendExitState.firstFilledQuantity??0)+filled);
     // A terminal cancel can still contain fills. Never replay a whole tranche.
     const outstanding = rounded(t.size - cumulativeFilled);
@@ -575,6 +631,7 @@ export function settle(
       delete s.leg;
       delete s.forceClose;
       delete s.forceCloseReason;
+      delete s.manualExit;
       delete s.strategyExitReason;
       delete s.previous;
       if (!s.protectionTicket) completeFlatPosition(p, s, r);
@@ -602,6 +659,7 @@ export function settle(
 
 export function completeFlatPosition(p: Plan, s: State, r: Rule) {
   if (s.leg || s.ticket || s.protectionTicket) return;
+  if(p.entryGrid){s.pendingCells=[];return;}
   if (p.mode === "MANUAL") s.done = true;
   else if (levels(p, s.round, r.tick).every((x) => (s.counts[x.key] ?? 0) >= p.hits)) {
     if (s.round >= p.rounds) s.done = true;

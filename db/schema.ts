@@ -1278,6 +1278,7 @@ export const liveOrderEvents = sqliteTable(
       enum: [
         "PENDING",
         "TEST_ACCEPTED",
+        "DESK_ACCEPTED",
         "SUBMITTED",
         "NEW",
         "PARTIALLY_FILLED",

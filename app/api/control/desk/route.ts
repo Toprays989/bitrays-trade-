@@ -124,7 +124,9 @@ export async function POST(req: Request) {
       .bind(user.email, id)
       .first<Row>();
     const current = existing ? unpack(existing) : null;
+    if(action==="SAVE"||action==="SUBMIT")check(!current?.config.confirmedOrder,"已确认的订单不能覆盖入场配置");
     assertStrategyDeskAction(action,config,current?.config);
+    check(!config?.confirmedOrder&&!config?.entryGrid,"确认单和分档网格请使用原始入口");
     check(
       !existing ||
         existing.revision === revision ||
@@ -351,6 +353,7 @@ export async function POST(req: Request) {
       delete s.addition;
       check(s.leg && !s.ticket, "当前无可平仓数量或已有未决委托");
       await authorize(user.email, p, existing.credential_iv, true, true);
+      s.manualExit = { actor: "MANUAL", user: user.email, requestedAt: Date.now(), requestId: crypto.randomUUID() };
       s.forceClose = true;
       s.paused = true;
     } else throw new Error("未知操作");

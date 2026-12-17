@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  createClientRequestId,
   readJsonResponse,
 } from "../client/runtime";
 import type { ExchangeCredential } from "../client/workspace-model";
@@ -447,10 +446,10 @@ export function SemiAutoOpportunityView({
         const response = await fetch("/api/control/paper-trading", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ action: "PLACE_ORDER",environment:"PAPER",requestId:createClientRequestId(), accountId: paperAccountId, symbol: plan.symbol, direction: plan.direction, orderType: plan.orderType, quantity: plan.quantity, limitPrice: plan.limitPrice,
+          body: JSON.stringify({ action: "PLACE_ORDER",environment:"PAPER",requestId:`semi-confirm-${analysis.analysisRecordId}`, accountId: paperAccountId, symbol: plan.symbol, direction: plan.direction, orderType: plan.orderType, quantity: plan.quantity, limitPrice: plan.limitPrice,
             takeProfitPlan:plan.takeProfitSteps.map(step=>plan.referencePrice*(1+(plan.direction==="LONG"?1:-1)*step.profitPercent/plan.leverage/100)),
             stopLossPlan:[plan.referencePrice*(1-(plan.direction==="LONG"?1:-1)*Math.abs(plan.stopLossRoePercent)/plan.leverage/100)],
-            sourceBusiness: "SEMI_AUTO", strategyId: analysis.brain.id, brainKey: analysis.brain.brainKey, configVersion: analysis.brain.configVersion, analysisRecordId: analysis.analysisRecordId }),
+            deskRisk:{leverage:plan.leverage,activation:plan.trailingActivationRoePercent,giveback:plan.trailingGivebackRoePoints,stop:Math.abs(plan.stopLossRoePercent),take:buildSemiAutoRiskLevels(plan as SemiAutoStoredPlan).takeProfits,cancelAfterMinutes:plan.cancelAfterMinutes},sourceBusiness: "SEMI_AUTO", strategyId: analysis.brain.id, brainKey: analysis.brain.brainKey, configVersion: analysis.brain.configVersion, analysisRecordId: analysis.analysisRecordId }),
         });
         const result = (await readJsonResponse(response)) as { error?: string; order?: { status?: string } };
         if (!response.ok) throw new Error(result.error ?? "半自动虚拟订单提交失败");
@@ -486,6 +485,7 @@ export function SemiAutoOpportunityView({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          executionCenter:"DESK",
           credentialId: credential.id,
           symbol: plan.symbol,
           positionSide: plan.direction,
@@ -499,7 +499,7 @@ export function SemiAutoOpportunityView({
           trailingStopPercent: plan.trailingGivebackRoePoints,
           cancelAfterMinutes: plan.cancelAfterMinutes ?? undefined,
           confirmation,
-          idempotencyKey: createClientRequestId().replaceAll("-", ""),
+          idempotencyKey: `semi-confirm-${analysis.analysisRecordId}`,
           orderContext: {
             origin: "SEMI_AUTO",
             analysisRecordId: analysis.analysisRecordId,
@@ -521,7 +521,7 @@ export function SemiAutoOpportunityView({
       };
       if (!response.ok) throw new Error(result.error ?? "半自动实盘订单提交失败");
       onExecuted(
-        result.pending
+        (result as {deskPlanId?:string}).deskPlanId ? `${plan.symbol} DESK 已接受委托，请在仓位管理查看成交` : result.pending
           ? `${plan.symbol} 半自动限价单已挂入 Binance，超时将自动撤单`
           : `${plan.symbol} 半自动实盘订单已成交，已转入统一仓位保护`,
       );
