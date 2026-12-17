@@ -24,7 +24,7 @@ export async function GET(request:Request){
     env.DB.prepare("SELECT symbol,position_side,request_id,status,requested_quantity,filled_quantity,updated_at FROM unified_exit_commands WHERE json_valid(account_key) AND json_extract(account_key,'$[1]')=? AND status IN ('SUBMITTING','UNKNOWN','PARTIAL') ORDER BY updated_at DESC LIMIT 50").bind(user.email).all(),
     getDb().select({a:tradingAccounts,c:exchangeCredentials}).from(tradingAccounts).innerJoin(exchangeCredentials,and(eq(exchangeCredentials.ownerEmail,tradingAccounts.ownerEmail),eq(exchangeCredentials.accountId,tradingAccounts.accountId))).where(and(eq(tradingAccounts.ownerEmail,user.email),eq(tradingAccounts.exchange,"BINANCE_USDM"),eq(tradingAccounts.accountType,"STRATEGY"))),
     liveTradingAllowedByServer(),
-    env.DB.prepare("SELECT j.strategy_id,j.desk_plan_id,j.symbol,j.config_version,j.created_at,j.settlement_state,j.settlement_json,j.last_error,d.active,d.state,json_extract(d.config,'$.strategy.exitPolicy.model') AS model FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.owner_email=? ORDER BY d.active DESC,j.created_at DESC LIMIT 50").bind(user.email).all(),
+    env.DB.prepare("SELECT j.strategy_id,j.desk_plan_id,j.symbol,j.config_version,j.created_at,j.settlement_state,j.settlement_json,j.last_error,j.account_id,d.revision,d.active,d.state,json_extract(d.config,'$.strategy.exitPolicy.model') AS model FROM strategy_live_jobs j JOIN desk_plans d ON d.id=j.desk_plan_id WHERE j.owner_email=? ORDER BY d.active DESC,j.created_at DESC LIMIT 50").bind(user.email).all(),
   ]);
   const secure=isSecureCredentialRequest(request);
   const liveAccounts=liveRows.map(({a,c})=>{
