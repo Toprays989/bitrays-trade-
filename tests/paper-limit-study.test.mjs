@@ -15,3 +15,14 @@ test("quote study separates price improvement, partial size, expiry and missing 
   study.observe(33000,q(80,33000,100,2,100.1,2));study.start("firstProfit","X",false,2,33000);
   study.observe(65000,[]);assert.equal(study.groups.get("firstProfit_0").unknown,1);
 });
+
+test("45-minute box candidates preserve the original long and short structure boundary",()=>{
+ const s=new PaperLimitStudy();
+ s.observe(1000,[["X",1,1000,100,2,100.1,2]]);
+ s.start("entry","X",true,1,1000,91,{low:90,high:110});
+ assert.equal(s.groups.get("entry_box45m_0").invalidStructure,1);
+ assert.equal(s.groups.get("entry_box45m_10").started,1);
+ assert.ok(s.pending.some(o=>o.limit===95 && o.buy));
+ s.start("entry","X",false,1,1000,109,{low:90,high:110});
+ assert.ok(s.pending.some(o=>o.limit===105 && !o.buy));
+});

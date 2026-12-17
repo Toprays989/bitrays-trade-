@@ -81,7 +81,11 @@ for await(const r of records){
  let q;try{q=strategyEntryQuantity(p.orderNotionalUsdt,m.price,rule,p.sizingMode,p.minimumOrderMultiplier);}catch{continue;}
  const ac=account(a),reserve=q*m.price/p.leverage*1.01;
  if(reserve+q*m.price*rate/1e4>ac.avail*(1-b.reserve_percent/100)||ac.gross+ac.res*p.leverage+q*m.price>p.maxGrossNotionalUsdt||(!ac.syms.has(sym)&&ac.syms.size>=p.maxPositions)||reserve>Math.min(ac.equity,b.equity_limit)*b.max_symbol_margin_percent/100||(a.peak-ac.equity)/a.peak*100>=b.daily_loss_limit_percent){a.denied.add(id);continue;}
- if(a.mode==="TREND_SCALE_OUT")limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice);
+ if(a.mode==="TREND_SCALE_OUT"){
+   const bars=(candles.get(sym)??[]).filter(c=>c.closed!==false && c.openTime<=sig.candleAt && c.openTime>=sig.candleAt-1800000);
+   const box=bars.length===3?{low:Math.min(...bars.map(c=>c.low)),high:Math.max(...bars.map(c=>c.high))}:undefined;
+   limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice,box);
+ }
  a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }

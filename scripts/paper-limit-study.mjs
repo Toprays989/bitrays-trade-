@@ -36,7 +36,7 @@ export class PaperLimitStudy {
     });
   }
 
-  start(kind,symbol,buy,size,at,structure) {
+  start(kind,symbol,buy,size,at,structure,box) {
     const q=this.quotes?.get(symbol);
     if(!q || !(size>0))return;
     const levels=[0,5,10,20,30].map(offset=>({
@@ -44,6 +44,20 @@ export class PaperLimitStudy {
     }));
     if(kind==="entry" && Number.isFinite(structure) && structure>0 &&
        (buy?structure<=q[3]:structure>=q[5]))levels.push({label:"closed15m",price:structure});
+    if(kind==="entry" && box && box.high>box.low){
+      const width=box.high-box.low;
+      for(const fraction of [0,0.1,0.25]){
+        const price=buy?box.low+width*fraction:box.high-width*fraction;
+        const label="box45m_"+Math.round(fraction*100);
+        // A passive entry must still be on the valid side of the original signal.
+        if(buy?price<=structure:price>=structure){
+          const key="entry_"+label;
+          const stats=this.groups.get(key)??{started:0,full:0,partial:0,missed:0,unknown:0};
+          stats.invalidStructure=(stats.invalidStructure??0)+1;
+          this.groups.set(key,stats);
+        }else if(buy?price<=q[3]:price>=q[5])levels.push({label,price});
+      }
+    }
     for(const {label,price:limit} of levels){
       const key=kind+"_"+label;
       const stats=this.groups.get(key)??{started:0,full:0,partial:0,missed:0,unknown:0};
