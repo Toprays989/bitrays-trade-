@@ -37,6 +37,15 @@ const {policy:p,b,rules}=header, rate=5, slip=.0005, opposite=s=>s==='LONG'?'SHO
 const marks=new Map(),candles=new Map(),signals=new Set(), ruleMap=new Map(rules.map(x=>[x.symbol,{quantityStep:x.quantity_step,minOrderQty:x.min_order_qty,minNotionalUsdt:x.min_notional_usdt}]));
 function book(mode){return {mode,cash:b.equity,peak:b.equity,maxMargin:0,fees:0,gross:0,positions:new Map(),seen:new Set(),denied:new Set(),feesByTrade:new Map(),fills:[],openOrders:new Map(),curve:[]};}
 const books=['FULL_NET','TREND_SCALE_OUT'].map(book);
+// Separate wallets for single-variable experiments. Keep both original wallets intact.
+const experiments=[
+  {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_25',entryFraction:.25},
+  {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50',entryFraction:.5},
+  {...book('TREND_SCALE_OUT'),variant:'HARD_STOP_075',stopFactor:.75},
+];
+const allBooks=[...books,...experiments];
+for(const a of allBooks){a.eligible=new Set();a.maxDrawdown=0;}
+
 function account(a){let gross=0,u=0,res=0;const syms=new Set();for(const x of a.positions.values()){gross+=x.left*x.entry;u+=x.sign*x.left*((marks.get(x.sym)?.price??x.entry)-x.entry);syms.add(x.sym);}for(const o of a.openOrders.values())if(o.open){res+=o.reserve;syms.add(o.sym);}
  return {gross,margin:gross/p.leverage,equity:a.cash+u,avail:a.cash+u-gross/p.leverage-res,res,syms};}
 let lastAt;
@@ -48,7 +57,7 @@ for await(const r of records){
  limitStudy.observe(r.at,r.quotes);
  const fresh=new Map();for(const [sym,price,t] of r.rows){if(r.at-t>5000||t>r.at+2000||!(price>0))continue;fresh.set(sym,{price,t});marks.set(sym,{price,t});}
  longBreakStudy.observe(r.at,fresh);
- for(const a of books){
+ for(const a of allBooks){
  for(const [key,o] of a.openOrders){const m=fresh.get(o.sym);if(!m||m.t<=o.dispatchAt)continue;
  const side=o.open?o.side:opposite(o.side),price=m.price*(side==='LONG'?1+slip:1-slip),pos=a.positions.get(key);
  const delta=paperTransition(o.open?undefined:{quantity:pos.left,entry_price:pos.entry,direction:pos.side},side,o.q,price,rate);
@@ -57,16 +66,16 @@ for await(const r of records){
  else{pos.left=delta.left;pos.realized+=delta.cashDelta;if(o.reason==='TREND_TP')pos.state.firstFilledQuantity=(pos.state.firstFilledQuantity??0)+o.q;if(!pos.left)a.positions.delete(key);}
  a.fills.push({...o,fillAt:r.at,fillQuoteAt:m.t,fill:price,fee:delta.fee,gross:delta.gross,roundNet:!o.open&&!pos.left?pos.realized:null});a.openOrders.delete(key);
  }
- const ac=account(a);a.peak=Math.max(ac.equity,a.peak);a.maxMargin=Math.max(a.maxMargin,ac.margin+ac.res);
+ const ac=account(a);a.peak=Math.max(ac.equity,a.peak);a.maxDrawdown=Math.max(a.maxDrawdown,1-ac.equity/a.peak);a.maxMargin=Math.max(a.maxMargin,ac.margin+ac.res);
  for(const [key,x] of a.positions){const m=fresh.get(x.sym);if(!m||a.openOrders.has(key))continue;
- const settings={...p.exitSettings,mode:a.mode},policy=quickExitPolicy(x.structure,settings),hard=x.entry*(1-x.sign*p.stopLossPercent/100);
+ const settings={...p.exitSettings,mode:a.mode},policy=quickExitPolicy(x.structure,settings),hard=x.entry*(1-x.sign*p.stopLossPercent*(a.stopFactor??1)/100);
  const costs={known:true,observedAt:r.at,quantity:x.left,entryFeesUsdt:x.entryFee*x.left/x.original,fundingUsdt:0};
  const rule=ruleMap.get(x.sym);let reason,q=x.left;
  if((a.peak-ac.equity)/a.peak*100>=b.daily_loss_limit_percent)reason='DRAWDOWN';
  else if(a.mode==='FULL_NET'){reason=quickExitReason({direction:x.side,entryPrice:x.entry,price:m.price,quantity:q,openedAt:x.openedAt,policy,costs,now:r.at});if(!reason&&x.sign*(m.price-hard)<=0)reason='STOP';}
  else {const action=trendExitDecision({direction:x.side,entryPrice:x.entry,price:m.price,quantity:q,originalQuantity:x.original,structurePrice:x.structure,hardStopPrice:hard,openedAt:x.openedAt,now:r.at,settings,costs,step:rule.quantityStep,minimum:rule.minOrderQty,minNotional:rule.minNotionalUsdt},x.state);if(action){reason=action.kind;q=action.quantity;}}
- if(reason==="STRUCTURE_INVALID" && a.mode==="TREND_SCALE_OUT" && x.side==="LONG")longBreakStudy.start(x.signal,x.sym,x.structure,hard,m.price,m.t);
- if(reason==="TREND_TP" && a.mode==="TREND_SCALE_OUT")limitStudy.start("firstProfit",x.sym,x.side==="SHORT",q,r.at);
+ if(reason==="STRUCTURE_INVALID" && a===books[1] && x.side==="LONG")longBreakStudy.start(x.signal,x.sym,x.structure,hard,m.price,m.t);
+ if(reason==="TREND_TP" && a===books[1])limitStudy.start("firstProfit",x.sym,x.side==="SHORT",q,r.at);
  if(reason)a.openOrders.set(key,{open:false,sym:x.sym,side:x.side,q,trigger:m.price,quoteAt:m.t,triggerAt:r.at,dispatchAt:r.at,reason,signal:x.signal});
  }
  }
@@ -77,21 +86,27 @@ for await(const r of records){
  },r.at);
  for(const sym of p.allowedSymbols){const m=fresh.get(sym),rule=ruleMap.get(sym);if(!m||!rule)continue;const sig=quickTrendSignal({symbol:sym,price:m.price,time:m.t,rule,candles:candles.get(sym)??[]},r.at);if(!sig)continue;
  const id=sym+':'+sig.candleAt,key=sym+':'+sig.direction;signals.add(id);
- for(const a of books){if(a.seen.has(id)||a.positions.has(key)||a.openOrders.has(key))continue;
+ for(const a of allBooks){if(a.seen.has(id)||a.positions.has(key)||a.openOrders.has(key))continue;
  let q;try{q=strategyEntryQuantity(p.orderNotionalUsdt,m.price,rule,p.sizingMode,p.minimumOrderMultiplier);}catch{continue;}
  const ac=account(a),reserve=q*m.price/p.leverage*1.01;
  if(reserve+q*m.price*rate/1e4>ac.avail*(1-b.reserve_percent/100)||ac.gross+ac.res*p.leverage+q*m.price>p.maxGrossNotionalUsdt||(!ac.syms.has(sym)&&ac.syms.size>=p.maxPositions)||reserve>Math.min(ac.equity,b.equity_limit)*b.max_symbol_margin_percent/100||(a.peak-ac.equity)/a.peak*100>=b.daily_loss_limit_percent){a.denied.add(id);continue;}
- if(a.mode==="TREND_SCALE_OUT"){
-   const bars=(candles.get(sym)??[]).filter(c=>c.closed!==false && c.openTime<=sig.candleAt && c.openTime>=sig.candleAt-1800000);
-   const box=bars.length===3?{low:Math.min(...bars.map(c=>c.low)),high:Math.max(...bars.map(c=>c.high))}:undefined;
+ a.eligible.add(id);
+ const bars=(candles.get(sym)??[]).filter(c=>c.closed!==false && c.openTime<=sig.candleAt && c.openTime>=sig.candleAt-1800000);
+ const box=bars.length===3?{low:Math.min(...bars.map(c=>c.low)),high:Math.max(...bars.map(c=>c.high))}:undefined;
+ if(a.entryFraction){
+   if(!box || !(box.high>box.low))continue;
+   const location=sig.direction==="LONG"?(m.price-box.low)/(box.high-box.low):(box.high-m.price)/(box.high-box.low);
+   if(location<0 || location>a.entryFraction)continue;
+ }
+ if(a===books[1]){
    limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice,box,id);
  }
  a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }
-const report=books.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
-return {mode:a.mode,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
-fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,boxMatchedExitNet:limitStudy.boxSettlement(books[1].fills,rate),limitStudy:Object.fromEntries(limitStudy.groups),books:report},null,2));
+const report=allBooks.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
+return {mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
+fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,boxMatchedExitNet:limitStudy.boxSettlement(books[1].fills,rate),limitStudy:Object.fromEntries(limitStudy.groups),books:report.slice(0,2),experiments:report.slice(2),initialEquity:b.equity},null,2));
 console.log(JSON.stringify(report.map(({fills,worst,...x})=>x)));
 
 fs.renameSync(output+'.tmp',output);
