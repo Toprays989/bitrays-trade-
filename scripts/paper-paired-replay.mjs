@@ -1,3 +1,5 @@
+import {PaperLimitStudy} from "./paper-limit-study.mjs";
+const limitStudy=new PaperLimitStudy();
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {quickTrendSignal,quickExitPolicy,quickExitReason} from '../lib/quick-three-minute.ts';
@@ -41,6 +43,7 @@ for await(const r of records){
  if(r.header){assert.equal(r.b.revision,header.b.revision);assert.deepEqual(r.policy,header.policy);candles.clear();continue;}
  if(!r.rows?.length || (lastAt && r.at<=lastAt))continue;
  if(lastAt&&r.at-lastAt>10000)gapMs+=r.at-lastAt;lastAt=r.at;if(r.ks){candles.clear();for(const [s,k] of Object.entries(r.ks))candles.set(s,k);}
+ limitStudy.observe(r.at,r.quotes);
  const fresh=new Map();for(const [sym,price,t] of r.rows){if(r.at-t>5000||t>r.at+2000||!(price>0))continue;fresh.set(sym,{price,t});marks.set(sym,{price,t});}
  for(const a of books){
  for(const [key,o] of a.openOrders){const m=fresh.get(o.sym);if(!m||m.t<=o.dispatchAt)continue;
@@ -59,6 +62,7 @@ for await(const r of records){
  if((a.peak-ac.equity)/a.peak*100>=b.daily_loss_limit_percent)reason='DRAWDOWN';
  else if(a.mode==='FULL_NET'){reason=quickExitReason({direction:x.side,entryPrice:x.entry,price:m.price,quantity:q,openedAt:x.openedAt,policy,costs,now:r.at});if(!reason&&x.sign*(m.price-hard)<=0)reason='STOP';}
  else {const action=trendExitDecision({direction:x.side,entryPrice:x.entry,price:m.price,quantity:q,originalQuantity:x.original,structurePrice:x.structure,hardStopPrice:hard,openedAt:x.openedAt,now:r.at,settings,costs,step:rule.quantityStep,minimum:rule.minOrderQty,minNotional:rule.minNotionalUsdt},x.state);if(action){reason=action.kind;q=action.quantity;}}
+ if(reason==="TREND_TP" && a.mode==="TREND_SCALE_OUT")limitStudy.start("firstProfit",x.sym,x.side==="SHORT",q,r.at);
  if(reason)a.openOrders.set(key,{open:false,sym:x.sym,side:x.side,q,trigger:m.price,quoteAt:m.t,triggerAt:r.at,dispatchAt:r.at,reason,signal:x.signal});
  }
  }
@@ -73,12 +77,13 @@ for await(const r of records){
  let q;try{q=strategyEntryQuantity(p.orderNotionalUsdt,m.price,rule,p.sizingMode,p.minimumOrderMultiplier);}catch{continue;}
  const ac=account(a),reserve=q*m.price/p.leverage*1.01;
  if(reserve+q*m.price*rate/1e4>ac.avail*(1-b.reserve_percent/100)||ac.gross+ac.res*p.leverage+q*m.price>p.maxGrossNotionalUsdt||(!ac.syms.has(sym)&&ac.syms.size>=p.maxPositions)||reserve>Math.min(ac.equity,b.equity_limit)*b.max_symbol_margin_percent/100||(a.peak-ac.equity)/a.peak*100>=b.daily_loss_limit_percent){a.denied.add(id);continue;}
+ if(a.mode==="TREND_SCALE_OUT")limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at);
  a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }
 const report=books.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
 return {mode:a.mode,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
-fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,books:report},null,2));
+fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,limitStudy:Object.fromEntries(limitStudy.groups),books:report},null,2));
 console.log(JSON.stringify(report.map(({fills,worst,...x})=>x)));
 
 fs.renameSync(output+'.tmp',output);

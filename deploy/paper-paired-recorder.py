@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 directory = Path(sys.argv[1])
@@ -49,6 +50,20 @@ def record():
                 data["ks"] = {r["symbol"]: r["candles"] for r in candles if r["ready"]}
             rows = [row for offset in range(0, len(symbols), 6)
                     for row in cached(ip, "mark-prices", symbols[offset:offset + 6])]
+            # Independent PAPER execution study. A cold book must not stop either wallet.
+            try:
+                books = cached(ip, "book-tickers", symbols)
+                data["quotes"] = [[r["symbol"], r["updateId"], r["eventTime"], r["bidPrice"],
+                                   r["bidQuantity"], r["askPrice"], r["askQuantity"]]
+                                  for r in books if r["fresh"]]
+            except urllib.error.HTTPError as error:
+                if error.code == 503:
+                    payload = json.load(error)
+                    data["quotes"] = [[r["symbol"], r["updateId"], r["eventTime"], r["bidPrice"],
+                                       r["bidQuantity"], r["askPrice"], r["askQuantity"]]
+                                      for r in payload.get("rows", []) if payload.get("connected") and r["fresh"]]
+            except (OSError, ValueError, KeyError):
+                pass
             if rows:
                 data["rows"] = [[r["symbol"], r["markPrice"], r["time"], r["receivedAt"]] for r in rows]
                 write(stream, dict(data, at=int(time.time() * 1000)))

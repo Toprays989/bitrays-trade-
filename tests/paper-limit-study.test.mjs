@@ -1,0 +1,17 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {PaperLimitStudy} from "../scripts/paper-limit-study.mjs";
+
+test("quote study separates price improvement, partial size, expiry and missing quotes",()=>{
+  const study=new PaperLimitStudy();
+  const q=(id,t,bid,bq,ask,aq)=>[["X",id,t,bid,bq,ask,aq]];
+  study.observe(1000,q(1,1000,100,5,100.1,5));study.start("entry","X",true,2,1000);
+  study.observe(2000,q(2,2000,99.9,4,100,2)); // touch does not fill
+  study.observe(3000,q(3,3000,99.8,5,99.95,1));
+  for(let t=4000;t<=31000;t+=1000)study.observe(t,q(t,t,100,2,100.1,2));
+  study.observe(32000,[]);
+  assert.equal(study.groups.get("entry_0").partial,1);
+  assert.equal(study.groups.get("entry_30").missed,1);
+  study.observe(33000,q(80,33000,100,2,100.1,2));study.start("firstProfit","X",false,2,33000);
+  study.observe(65000,[]);assert.equal(study.groups.get("firstProfit_0").unknown,1);
+});
