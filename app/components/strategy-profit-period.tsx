@@ -8,9 +8,8 @@ function localDate(offset:number){
   return [date.getFullYear(),String(date.getMonth()+1).padStart(2,"0"),String(date.getDate()).padStart(2,"0")].join("-");
 }
 export function StrategyProfitPeriod({account}:{account:string}){
-  const [from,setFrom]=useState(""),[to,setTo]=useState(""),[strategy,setStrategy]=useState("");
+  const [from,setFrom]=useState(()=>localDate(0)),[to,setTo]=useState(()=>localDate(0)),[strategy,setStrategy]=useState("");
   const [report,setReport]=useState<{key:string;rows:ProfitPeriodRow[]}|null>(null),[failure,setFailure]=useState("");
-  useEffect(()=>{setFrom(localDate(0));setTo(localDate(0));},[]);
   const start=new Date(from+"T00:00:00"),end=new Date(to+"T00:00:00");end.setDate(end.getDate()+1);
   const valid=start.getTime()>0&&end>start&&end.getTime()-start.getTime()<=366*86400000;
   const key=new URLSearchParams({ledger:"1",profitPeriod:"1",from:String(start.getTime()),to:String(end.getTime()),account,strategy}).toString();
