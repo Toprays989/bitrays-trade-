@@ -51,12 +51,36 @@ for(const a of allBooks){a.eligible=new Set();a.maxDrawdown=0;}
 
 function account(a){let gross=0,u=0,res=0;const syms=new Set();for(const x of a.positions.values()){gross+=x.left*x.entry;u+=x.sign*x.left*((marks.get(x.sym)?.price??x.entry)-x.entry);syms.add(x.sym);}for(const o of a.openOrders.values())if(o.open){res+=o.reserve;syms.add(o.sym);}
  return {gross,margin:gross/p.leverage,equity:a.cash+u,avail:a.cash+u-gross/p.leverage-res,res,syms};}
+const quarterHistory=new Map();
+function retainClosedQuarters(symbol,bars,now){
+  const history=quarterHistory.get(symbol)??new Map();
+  quarterHistory.set(symbol,history);
+  const hour=Math.floor(now/3600000)*3600000;
+  for(const t of history.keys())if(t<hour-3*3600000)history.delete(t);
+  for(const bar of bars){
+    if(bar.closed!==false && bar.openTime>=hour-3*3600000 && bar.closeTime<now &&
+      bar.openTime%900000===0 && bar.closeTime===bar.openTime+899999 &&
+      Number.isFinite(bar.open)&&bar.open>0&&Number.isFinite(bar.close)&&bar.close>0)
+      history.set(bar.openTime,bar);
+  }
+}
+function hourlyContext(symbol,now,side){
+  const end=Math.floor(now/3600000)*3600000;
+  const history=quarterHistory.get(symbol);
+  const bars=Array.from({length:12},(_,i)=>history?.get(end-10800000+i*900000));
+  if(bars.some(bar=>!bar))return 'UNKNOWN';
+  const closes=[bars[3].close,bars[7].close,bars[11].close];
+  const up=closes[0]<closes[1]&&closes[1]<closes[2]&&closes[2]>bars[0].open;
+  const down=closes[0]>closes[1]&&closes[1]>closes[2]&&closes[2]<bars[0].open;
+  if(!up&&!down)return 'MIXED';
+  return (up===(side==='LONG'))?'ALIGNED':'OPPOSED';
+}
 let lastAt;
 let gapMs=0;
 for await(const r of records){
  if(r.header){assert.equal(r.b.revision,header.b.revision);assert.deepEqual(r.policy,header.policy);candles.clear();continue;}
  if(!r.rows?.length || (lastAt && r.at<=lastAt))continue;
- if(lastAt&&r.at-lastAt>10000)gapMs+=r.at-lastAt;lastAt=r.at;if(r.ks){candles.clear();for(const [s,k] of Object.entries(r.ks))candles.set(s,k);}
+ if(lastAt&&r.at-lastAt>10000)gapMs+=r.at-lastAt;lastAt=r.at;if(r.ks){candles.clear();for(const [s,k] of Object.entries(r.ks)){candles.set(s,k);retainClosedQuarters(s,k,r.at);}}
  limitStudy.observe(r.at,r.quotes);
  const fresh=new Map();for(const [sym,price,t] of r.rows){if(r.at-t>5000||t>r.at+2000||!(price>0))continue;fresh.set(sym,{price,t});marks.set(sym,{price,t});}
  longBreakStudy.observe(r.at,fresh);
@@ -104,7 +128,7 @@ for await(const r of records){
  if(a===books[1]){
    limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice,box,id);
  }
- a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
+ a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,hourlyContext:hourlyContext(sym,r.at,sig.direction),btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }
 function directionalResults(fills) {
@@ -124,7 +148,12 @@ function forwardResults(fills){
     closedNet:closed.reduce((total,f)=>total+f.roundNet,0)};
 }
 const report=allBooks.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
-return {bySide:directionalResults(a.fills),forward:forwardResults(a.fills),mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
+const hourly={};
+for(const label of ['ALIGNED','OPPOSED','MIXED','UNKNOWN']){
+  const ids=new Set(a.fills.filter(f=>f.open && f.hourlyContext===label).map(f=>f.signal));
+  hourly[label]=directionalResults(a.fills.filter(f=>ids.has(f.signal)));
+}
+return {hourly,bySide:directionalResults(a.fills),forward:forwardResults(a.fills),mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
 function compareEntries(side, since) {
   const variants = ['TREND_SCALE_OUT','BOX_MARKET_50','HARD_STOP_075','BOX_MARKET_50_STOP_075'];
   const runs = variants.map(name => {
