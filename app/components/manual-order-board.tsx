@@ -96,10 +96,10 @@ function finiteNumber(value: unknown, fallback: number) {
   return Number.isFinite(number) ? number : fallback;
 }
 
-function loadStoredConfigs(): WindowConfig[] {
+function loadStoredConfigs(storageKey: string): WindowConfig[] {
   if (typeof window === "undefined") return defaultConfigs();
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "null");
+    const parsed = JSON.parse(window.localStorage.getItem(storageKey) ?? "null");
     if (!Array.isArray(parsed)) return defaultConfigs();
     return defaultConfigs().map((fallback, index) => {
       const value = parsed[index];
@@ -343,6 +343,7 @@ function MiniCandleChart({
 }
 
 type ManualBoardProps = {
+  gridOnly?: boolean;
   entryPoint?:"MANUAL_LEGACY"|"MANUAL_BOARD";
   tradingAccounts: TradingAccount[];
   exchangeCredentials: ExchangeCredential[];
@@ -376,11 +377,12 @@ function BinanceManualBoard({
   setToast,
   executionEnvironment = "LIVE",
   setExecutionEnvironment,
-  entryPoint="MANUAL_BOARD",openKraken,
+  gridOnly = false, entryPoint="MANUAL_BOARD",openKraken,
 }: ManualBoardProps & { openKraken: () => void }) {
   const [windowCount, setWindowCount] = useState<4 | 5 | 6>(6);
   const [columns, setColumns] = useState<2 | 3>(3);
   const [fullScreen, setFullScreen] = useState(false);
+  const storageKey = gridOnly ? STORAGE_KEY + ".paper-grid" : STORAGE_KEY;
   const [configs, setConfigs] = useState<WindowConfig[]>(defaultConfigs);
   const [configsHydrated, setConfigsHydrated] = useState(false);
   const [rows, setRows] = useState<Record<string, MarketRow>>({});
@@ -427,9 +429,10 @@ function BinanceManualBoard({
   }, [executionEnvironment, setToast]);
 
   useEffect(() => {
-    setConfigs(loadStoredConfigs());
+    const saved = loadStoredConfigs(storageKey);
+    setConfigs(gridOnly ? saved.map(config => ({...config, gridEnabled:true})) : saved);
     setConfigsHydrated(true);
-  }, []);
+  }, [gridOnly, storageKey]);
 
   useEffect(() => {
     setClockNow(Date.now());
@@ -466,8 +469,8 @@ function BinanceManualBoard({
 
   useEffect(() => {
     if (!configsHydrated || typeof window === "undefined") return;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(configs));
-  }, [configs, configsHydrated]);
+    window.localStorage.setItem(storageKey, JSON.stringify(configs));
+  }, [configs, configsHydrated, storageKey]);
 
   const refreshBoard = useCallback(async () => {
     if (!symbolKey || requestBusy.current) return;
@@ -612,6 +615,7 @@ function BinanceManualBoard({
 
   async function submitCard(index: number, side: Side) {
     const config = configs[index];
+    if (gridOnly && (!config.gridEnabled || executionEnvironment !== "PAPER")) return;
     const symbol = config.symbol.trim().toUpperCase();
     const row = rows[symbol];
     const price = row?.markPrice || row?.rule?.price || 0;
@@ -690,11 +694,12 @@ function BinanceManualBoard({
       const result = await readJsonResponse(response) as { error?: string; clientOrderId?: string; pending?: boolean; deskPlanId?:string; plan?: { id?: number|string } };
       if (!response.ok) throw new Error(result.error ?? "订单提交失败");
       pendingRequests.current.delete(intentKey);
-      if (config.gridEnabled && result.plan?.id) {
-        const armResponse = await fetch(result.deskPlanId?"/api/control/desk":"/api/control/manual-grid", {
-          method: result.deskPlanId?"POST":"PATCH",
+      if (config.gridEnabled) {
+        if (!result.deskPlanId) throw new Error("网格缺少 DESK 计划编号");
+        const armResponse = await fetch("/api/control/desk", {
+          method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(result.deskPlanId?{entryPoint:"MANUAL_GRID",pageVersion:ORDER_PAGE_VERSION,id:result.deskPlanId,revision:1,action:"START",environment:"LIVE",confirmation:`LIVE ${selectedAccountId} ${symbol} START`}:{ id: result.plan.id, action: "ARM" }),
+          body: JSON.stringify({entryPoint:"MANUAL_GRID",pageVersion:ORDER_PAGE_VERSION,id:result.deskPlanId,revision:1,action:"START",environment:"LIVE",confirmation:`LIVE ${selectedAccountId} ${symbol} START`}),
         });
         const armResult = await readJsonResponse(armResponse) as { error?: string };
         if (!armResponse.ok) throw new Error(armResult.error ?? "网格计划已创建，但启动失败");
@@ -715,11 +720,11 @@ function BinanceManualBoard({
       <header className="manual-board-topbar">
         <div>
           <span className="manual-board-eyebrow">CONTRACT GRID</span>
-          <h2>独立合约控制台</h2>
-          <p>只负责人工下单；订单成交后自动进入平台统一持仓、结算与收益链路</p>
+          <h2>{gridOnly ? "PAPER 网格下单" : "独立合约控制台"}</h2>
+          <p>{gridOnly ? "设置价格区间后启动网格，成交的档位由虚拟持仓管理器接管。" : "人工下单成交后进入统一持仓、结算与收益链路。"}</p>
         </div>
         <div className="manual-board-topbar-right">
-          {executionEnvironment === "PAPER" && (
+          {executionEnvironment === "PAPER" && !gridOnly && (
             <button type="button" onClick={openKraken}>Kraken 永续模拟</button>
           )}
           <span className="manual-board-live-dot"><i /> Binance 实时行情 · {executionEnvironment}</span>
@@ -808,7 +813,7 @@ function BinanceManualBoard({
             <label><span>合约</span><input list="manual-board-symbols" value={settingsDraft.symbol} onChange={(event) => updateSettingsDraft({ symbol: event.target.value.toUpperCase() })} placeholder="BTCUSDT" /></label>
             <label><span>下单金额 USDT</span><input type="number" min="1" step="0.1" value={settingsDraft.notionalUsdt} onChange={(event) => updateSettingsDraft({ notionalUsdt: finiteNumber(event.target.value, settingsDraft.notionalUsdt) })} /></label>
             <label><span>杠杆</span><input type="number" min="1" step="1" value={settingsDraft.leverage} onChange={(event) => updateSettingsDraft({ leverage: finiteNumber(event.target.value, settingsDraft.leverage) })} /></label>
-            <label className="manual-board-toggle"><span>入场模式</span><button type="button" aria-pressed={settingsDraft.gridEnabled} onClick={() => updateSettingsDraft({ gridEnabled: !settingsDraft.gridEnabled })}>{settingsDraft.gridEnabled ? "价格区间网格" : "立即市价首单"}</button></label>
+            <label className="manual-board-toggle"><span>入场模式</span><button type="button" disabled={gridOnly} aria-pressed={settingsDraft.gridEnabled} onClick={() => updateSettingsDraft({ gridEnabled: !settingsDraft.gridEnabled })}>{settingsDraft.gridEnabled ? "价格区间网格" : "立即市价首单"}</button></label>
             {settingsDraft.gridEnabled && <>
               <label><span>网格下限价格</span><input type="text" inputMode="decimal" value={settingsPriceDraft.lower} onChange={(event) => { const value = event.target.value; if (/^\d*(\.\d*)?$/.test(value)) setSettingsPriceDraft((current) => ({ ...current, lower: value })); }} placeholder="例如 60000 或 0.17" /></label>
               <label><span>网格上限价格</span><input type="text" inputMode="decimal" value={settingsPriceDraft.upper} onChange={(event) => { const value = event.target.value; if (/^\d*(\.\d*)?$/.test(value)) setSettingsPriceDraft((current) => ({ ...current, upper: value })); }} placeholder="例如 62000 或 0.18" /></label>

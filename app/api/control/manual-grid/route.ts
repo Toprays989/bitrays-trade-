@@ -138,7 +138,7 @@ export async function POST(request: Request) {
   if (existing.length) return Response.json({ error: "同账户、同交易对、同方向已有未结束网格计划" }, { status: 409 });
 
   const now = new Date();
-  if(body.executionCenter==="DESK"){
+  {
     try{
       if(!user.permissions.includes("trade:automation:run") || credential.exchange!=="BINANCE_USDM")throw Error("未授权币安合约网格");
       const id=String(body.requestId??"");
@@ -163,19 +163,6 @@ export async function POST(request: Request) {
       return Response.json({deskPlanId:id,plan:{id}},{status:201});
     }catch(error){return Response.json({error:error instanceof Error?error.message:"网格创建失败"},{status:409});}
   }
-  const [plan] = await db.insert(manualEntryGridPlans).values({
-    ownerEmail: user.email, accountId, credentialId, symbol, positionSide,
-    lowerPrice, upperPrice, gridCount, totalQuantity, quantityStep: contract.quantityStep,
-    leverage, takeProfitPlanJson: JSON.stringify(takeProfitPlan), stopLossPlanJson: JSON.stringify(stopLossPlan),
-    trailingActivationPercent, trailingStopPercent, capitalPreservationStopRoePercent,
-    hysteresisBps, levelsJson: JSON.stringify(prices), status: "DRAFT",
-    expiresAt: expiresAtMs === null ? null : new Date(expiresAtMs), createdAt: now, updatedAt: now,
-  }).returning();
-  if (!plan) return Response.json({ error: "网格计划创建失败" }, { status: 500 });
-  const levels = await db.insert(manualEntryGridLevels).values(prices.map((price, index) => ({
-    planId: plan.id, levelIndex: index, levelPrice: price, quantity: quantities[index], state: "ARMED" as const, updatedAt: now,
-  }))).returning();
-  return Response.json({ plan: { ...plan, levels }, readiness, contract }, { status: 201 });
   });
 }
 
@@ -186,7 +173,8 @@ export async function PATCH(request: Request) {
   const id = Number(body?.id);
   const action = body?.action;
   if (!Number.isInteger(id) || id <= 0 || !["ARM", "PAUSE", "CANCEL"].includes(String(action))) return Response.json({ error: "计划状态操作无效" }, { status: 400 });
-  const nextStatus = action === "ARM" ? "ARMED" : action === "PAUSE" ? "PAUSED" : "CANCELED";
+  if (action === "ARM") return Response.json({error:"旧网格已停用，请通过 DESK 创建并启动网格"},{status:409});
+  const nextStatus = action === "PAUSE" ? "PAUSED" : "CANCELED";
   const [plan] = await getDb().update(manualEntryGridPlans).set({ status: nextStatus, updatedAt: new Date(), lastBlockReason: null }).where(and(eq(manualEntryGridPlans.id, id), eq(manualEntryGridPlans.ownerEmail, user.email), inArray(manualEntryGridPlans.status, ["DRAFT", "ARMED", "PAUSED"]))).returning();
   if (!plan) return Response.json({ error: "计划不存在或当前状态不可操作" }, { status: 409 });
   return Response.json({ plan });

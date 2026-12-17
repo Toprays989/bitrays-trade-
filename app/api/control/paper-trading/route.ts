@@ -87,7 +87,7 @@ export async function POST(request:Request){
         orderType="LIMIT";reference=g.high;
       }
     }
-    paperCheck(!body.grid||exitPolicy?.gridCells,"PAPER 网格缺少保护配置");
+    paperCheck((!body.grid && body.sourceBusiness!=="GRID")||exitPolicy?.gridCells,"PAPER 网格缺少保护配置");
     const result=await executePaper(env.DB,{owner:user.email,accountId:String(body.accountId??"").trim().toUpperCase(),symbol,direction,quantity:Number(body.quantity),price,requestId,exitPolicy,orderType,limitPrice:orderType==="LIMIT"?reference:undefined,takeProfitPlan:take,stopLossPlan:stop,
       sourceBusiness:typeof body.sourceBusiness==="string"?body.sourceBusiness.slice(0,80):undefined,
       strategyId:Number.isInteger(body.strategyId)?Number(body.strategyId):undefined,brainKey:typeof body.brainKey==="string"?body.brainKey.slice(0,120):undefined,

@@ -4255,7 +4255,7 @@ function WorkspacePage({
       />
     );
 
-  if (active === "handOrder" || active === "gridOrder")
+  if (active === "handOrder" || (active === "gridOrder" && executionEnvironment === "LIVE"))
     return executionEnvironment === "LIVE" ? <TradingDesk key={active} grid={active === "gridOrder"}
       accounts={tradingAccounts} credentials={exchangeCredentials} symbols={pool.map(item=>item.symbol)}
       serverEnabled={serverLiveTradingAllowed} refresh={workspaceRefreshVersion} /> :
@@ -4263,11 +4263,11 @@ function WorkspacePage({
 
   const localKraken = typeof window !== "undefined" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
-  if (active === "manual" || (active === "manualLegacy" && executionEnvironment==="PAPER"))
+  if (active === "manual" || (["manualLegacy","gridOrder"].includes(active) && executionEnvironment==="PAPER"))
     return (
       <>
       {localKraken && executionEnvironment === "LIVE" && <KrakenOrderControls />}
-      <ManualOrderBoard
+      <ManualOrderBoard key={active} gridOnly={active==="gridOrder"}
         entryPoint={active==="manualLegacy"?"MANUAL_LEGACY":"MANUAL_BOARD"}
         tradingAccounts={tradingAccounts}
         exchangeCredentials={exchangeCredentials}
