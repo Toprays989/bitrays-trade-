@@ -43,6 +43,8 @@ const experiments=[
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50',entryFraction:.5},
   {...book('TREND_SCALE_OUT'),variant:'HARD_STOP_075',stopFactor:.75},
 ];
+// Freeze the forward boundary after inspecting the initial historical comparison.
+const forwardStart=Date.parse("2026-12-17T02:14:04.122Z");
 const allBooks=[...books,...experiments];
 for(const a of allBooks){a.eligible=new Set();a.maxDrawdown=0;}
 
@@ -104,8 +106,14 @@ for await(const r of records){
  a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }
+function forwardResults(fills){
+  const entries=new Set(fills.filter(f=>f.open && f.dispatchAt>forwardStart).map(f=>f.signal));
+  const closed=fills.filter(f=>entries.has(f.signal) && f.roundNet!=null);
+  return {start:forwardStart,entries:entries.size,closed:closed.length,
+    closedNet:closed.reduce((total,f)=>total+f.roundNet,0)};
+}
 const report=allBooks.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
-return {mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
+return {forward:forwardResults(a.fills),mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
 fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,boxMatchedExitNet:limitStudy.boxSettlement(books[1].fills,rate),limitStudy:Object.fromEntries(limitStudy.groups),books:report.slice(0,2),experiments:report.slice(2),initialEquity:b.equity},null,2));
 console.log(JSON.stringify(report.map(({fills,worst,...x})=>x)));
 
