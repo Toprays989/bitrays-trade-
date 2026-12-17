@@ -387,6 +387,7 @@ function DeskProtectionDetails({job,now}:{job:DeskReadJob;now:number}){
   <strong>{v.phase} · DESK</strong>
   <small>{p.strategy?`${job.strategyName||`策略 #${p.strategy.id}`} · 冻结 v${p.strategy.configVersion}`:"沿用人工 / 网格保护规则"}</small>
   <small>最近评估 {v.lastEvaluatedAt?new Date(v.lastEvaluatedAt).toLocaleTimeString():"待同步"}{v.lastEvaluatedAt&&now-v.lastEvaluatedAt>=20000?" · 数据已过期":""}</small>
+  {p.strategy&&p.venue==="BINANCE_USDM"&&<small>BTC 标记价 · {job.state.btcTrend && now-job.state.btcTrend.at<20000 ? ([["1分钟",job.state.btcTrend.m1],["5分钟",job.state.btcTrend.m5],["15分钟",job.state.btcTrend.m15]] as const).map(([label,n])=>label+" "+(n===null?"预热中":(n>0?"+":"")+n.toFixed(3)+"% "+(n===0?"持平":(n>0)===(job.state.leg?.side==="LONG")?"顺风":"逆风"))).join(" · ") : "等待最新数据"}</small>}
   {v.structurePrice!==undefined&&<small>结构退出价 {fmt(v.structurePrice)} · 硬止损价 {fmt(v.hardStopPrice)}</small>}
   <details><summary>查看保护、费用与退出详情</summary>
    <p>管理编号 {job.id}</p>

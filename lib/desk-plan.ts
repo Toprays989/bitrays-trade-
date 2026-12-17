@@ -11,7 +11,9 @@ export type Band = {
   minShift: number;
   maxShift: number;
 };
+export type BtcTrend = {at:number;m1:number|null;m5:number|null;m15:number|null};
 export type Rule = {
+  btcTrend?:BtcTrend|null;
   symbol: string;
   price: number;
   high: number;
@@ -84,6 +86,7 @@ export type Leg = {
   trailing: boolean;
 };
 export type State = {
+  btcTrend?:BtcTrend|null;
   lastExitExecution?: import("./desk-execution-timing.ts").DeskExitExecutionTiming;
   trendExitState?:TrendExitState;
   trendExitReason?:string;
@@ -364,6 +367,7 @@ export function nextTicket(
   s.previous = r.price;
   const fresh = s.observed && now - s.observed < 30000;
   s.observed = r.time;
+  if(s.leg && p.strategy && p.venue==="BINANCE_USDM")s.btcTrend=r.btcTrend??null;
   const id = () => "nq" + crypto.randomUUID().replaceAll("-", "");
   if (s.native && !s.forceClose) return;
   if (s.leg) {

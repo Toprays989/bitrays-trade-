@@ -1,3 +1,4 @@
+import {createBtcTrend} from "./btc-trend.mjs";
 import http from "node:http";
 import { createFundingHistoryCache } from "./funding-history-cache.mjs";
 import { createHash } from "node:crypto";
@@ -176,6 +177,7 @@ const restRateLimitEvents = [];
 const proxyStartedAt = Date.now();
 const futuresDataRequestEvents = [];
 const markPrices = new Map();
+const btcTrend = createBtcTrend();
 const markPriceHistory = createMarkPriceHistory();
 const tickers = new Map();
 const bookTickers = new Map();
@@ -864,6 +866,7 @@ function parseMarketMessage(event) {
         const nextFundingTime = Number(row.T);
         if (typeof row.s === "string" && Number.isFinite(markPrice) && markPrice > 0) {
           const eventAtMs = Number(row.E) || receivedAt;
+          if (row.s === "BTCUSDT") btcTrend.record(Number(row.E),markPrice,receivedAt);
           markPrices.set(row.s, {
             symbol: row.s,
             markPrice,
@@ -1489,6 +1492,7 @@ function handleMarkPrices(incoming, response) {
       receivedAt: row.receivedAt,
       snapshotAgeMs: Math.max(0, freshness.now - row.receivedAt),
       transportLatencyMs: Math.max(0, row.receivedAt - row.time),
+      ...(incoming.searchParams.get("btcTrend")==="1" ? {btcTrend:btcTrend.read(freshness.now)} : {}),
       ...(includeHistory
         ? { history: markPriceHistory.snapshot(row.symbol, freshness.now) }
         : {}),

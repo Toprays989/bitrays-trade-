@@ -148,7 +148,7 @@ export async function deskRule(
   );
   const [{ contract: c }, prices] = await Promise.all([
     getBinanceLiveContractRule(symbol),
-    getBinanceLiveMarkPrices([symbol]),
+    getBinanceLiveMarkPrices([symbol],{btcTrend:true}),
   ]);
   const q = prices.find((x) => x.symbol === symbol);
   check(
@@ -162,6 +162,7 @@ export async function deskRule(
     symbol,
     time,
     price: q.markPrice,
+    btcTrend:q.btcTrend,
     high: c.high,
     low: c.low,
     tick: c.priceTickSize,

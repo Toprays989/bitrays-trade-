@@ -656,10 +656,11 @@ export async function getBinanceLiveContractRule(symbol: string) {
 
 export async function getBinanceLiveMarkPrices(
   symbols: string[],
-  options?: { timeoutMs?: number; includeHistory?: boolean },
+  options?: { timeoutMs?: number; includeHistory?: boolean; btcTrend?:boolean },
 ) {
   if (!symbols.length) return [];
   type RawMarkPrice = {
+    btcTrend?:import("./desk-plan").BtcTrend|null;
     symbol: string;
     markPrice: number;
     fundingRate?: number | null;
@@ -676,6 +677,7 @@ export async function getBinanceLiveMarkPrices(
     }>;
   };
   const query = new URLSearchParams({ symbols: symbols.join(",") });
+  if (options?.btcTrend) query.set("btcTrend","1");
   if (options?.includeHistory) query.set("includeHistory", "1");
   const response = await timedFetch(
     `${marketSnapshotBaseUrl()}/mark-prices?${query}`,
@@ -700,6 +702,7 @@ export async function getBinanceLiveMarkPrices(
   return payload.rows
     .map((item) => ({
       symbol: item.symbol,
+      ...(options?.btcTrend?{btcTrend:item.btcTrend??null}:{}),
       markPrice: Number(item.markPrice),
       fundingRate:
         item.fundingRate === null || item.fundingRate === undefined
