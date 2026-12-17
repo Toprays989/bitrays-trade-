@@ -1171,9 +1171,9 @@ function WorkspacePage({
       void loadStrategyLifecycle(true);
       void loadSymbolPool(true);
     }
-    if (["pool", "market", "handOrder", "gridOrder", "manual"].includes(active) && accessProfile)
+    if (["pool", "market", "handOrder", "gridOrder", "manual", "manualLegacy"].includes(active) && accessProfile)
       void loadSymbolPool(true);
-    if (["accounts", "handOrder", "gridOrder", "manual", "semiAuto", "auto"].includes(active) && accessProfile) {
+    if (["accounts", "handOrder", "gridOrder", "manual", "manualLegacy", "semiAuto", "auto"].includes(active) && accessProfile) {
       void loadTradingAccounts(true);
       void loadExchangeCredentials(true);
     }
@@ -1184,7 +1184,7 @@ function WorkspacePage({
       void loadTradingAccounts(true);
       void loadExchangeCredentials(true);
     }
-  }, [active, accessProfile]);
+  }, [active, accessProfile, executionEnvironment]);
 
   useEffect(() => {
     if (workspaceRefreshVersion === 0 || !accessProfile) return;
@@ -1194,8 +1194,8 @@ function WorkspacePage({
       void loadStrategyLifecycle();
       void loadSymbolPool(true);
     }
-    if (["pool", "market", "handOrder", "gridOrder", "manual"].includes(active)) void loadSymbolPool();
-    if (["accounts", "handOrder", "gridOrder", "manual", "semiAuto", "auto"].includes(active)) {
+    if (["pool", "market", "handOrder", "gridOrder", "manual", "manualLegacy"].includes(active)) void loadSymbolPool();
+    if (["accounts", "handOrder", "gridOrder", "manual", "manualLegacy", "semiAuto", "auto"].includes(active)) {
       void loadTradingAccounts();
       void loadExchangeCredentials(true);
     }
@@ -1219,7 +1219,7 @@ function WorkspacePage({
   }, [active, accessProfile]);
 
   useEffect(() => {
-    if (!["pool", "market", "handOrder", "gridOrder", "manual"].includes(active) || !accessProfile) return;
+    if (!["pool", "market", "handOrder", "gridOrder", "manual", "manualLegacy"].includes(active) || !accessProfile) return;
     const timer = window.setInterval(() => void loadSymbolPool(true), 30_000);
     return () => window.clearInterval(timer);
   }, [active, accessProfile]);
@@ -1406,7 +1406,7 @@ function WorkspacePage({
   }, [marketRefreshVersion]);
 
   useEffect(() => {
-    if (!["position", "profit"].includes(active) || !accessProfile) return;
+    if (!["position", "profit"].includes(active) || !accessProfile || (active === "position" && executionEnvironment === "PAPER")) return;
     let running = false;
     const refreshLivePositions = async () => {
       if (running || document.visibilityState !== "visible") return;
@@ -1423,7 +1423,7 @@ function WorkspacePage({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshLivePositions);
     };
-  }, [active, accessProfile]);
+  }, [active, accessProfile, executionEnvironment]);
 
   useEffect(() => {
     if (!["orders", "profit"].includes(active) || !accessProfile) return;
@@ -1711,6 +1711,7 @@ function WorkspacePage({
     silent = false,
     enrichOpenPositions = false,
   ) {
+    if (active === "position" && executionEnvironment === "PAPER") return false;
     const historyOnly = active === "profit";
     const coreOnly = !historyOnly && !enrichOpenPositions;
     const requestRef = coreOnly
@@ -10693,6 +10694,8 @@ function WorkspacePage({
 
       </div>
     );
+  if (active === "position" && executionEnvironment === "PAPER")
+    return <PaperTradingView positionsOnly setToast={setToast} />;
   if (active === "position")
     return (
       <PositionsView
@@ -12257,8 +12260,8 @@ export default function Home() {
     "运营总览";
 
   useEffect(() => {
-    document.title = `${activeLabel} · NexusQuant 实盘交易`;
-  }, [activeLabel]);
+    document.title = `${activeLabel} · NexusQuant ${executionEnvironment === "PAPER" ? "虚拟盘" : "实盘"}`;
+  }, [activeLabel, executionEnvironment]);
 
   const canOpenPage = (pageId: string) =>
     !currentUser ||
@@ -12972,7 +12975,7 @@ export default function Home() {
           aria-live="polite"
           aria-atomic="true"
         >
-          已进入{activeLabel}，生产实盘环境
+          已进入{activeLabel}，{executionEnvironment === "PAPER" ? "PAPER 虚拟盘" : "LIVE 实盘"}
         </div>
         <aside
           id="primary-sidebar"
@@ -13653,7 +13656,7 @@ export default function Home() {
                   <div>
                     <h2 id="help-center-title">NexusQuant 帮助中心</h2>
                     <p>
-                      当前页面：{activeLabel} · 生产环境仅使用 Binance 实盘数据
+                      当前页面：{activeLabel} · {executionEnvironment === "PAPER" ? "PAPER 虚拟盘" : "LIVE 实盘"}
                     </p>
                   </div>
                   <button

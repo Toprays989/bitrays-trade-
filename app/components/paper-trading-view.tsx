@@ -8,7 +8,9 @@ type PaperAccount = { id: number; accountId: string; name: string; balanceUsdt: 
 type PaperOrder = { id: number; paperAccountId: number; symbol: string; direction: "LONG" | "SHORT"; orderType: "MARKET" | "LIMIT"; quantity: number; averagePrice: number | null; status: string; createdAt: string; exitReason?:string; feeUsdt:number; realizedPnlUsdt:number };
 type PaperPosition = { id: number; paperAccountId: number; symbol: string; direction: "LONG" | "SHORT"; quantity: number; entryPrice: number; realizedPnlUsdt: number; status: string; revision:number;takeProfitPlanJson:string;stopLossPlanJson:string;exitReason?:string };
 
-export function PaperTradingView({ setToast }: { setToast: (message: string) => void }) {
+export function PaperTradingView({ setToast, positionsOnly = false }: { setToast: (message: string) => void; positionsOnly?: boolean }) {
+  const [loaded, setLoaded] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [accounts, setAccounts] = useState<PaperAccount[]>([]);
   const [orders, setOrders] = useState<PaperOrder[]>([]);
   const [positions, setPositions] = useState<PaperPosition[]>([]);
@@ -39,6 +41,8 @@ export function PaperTradingView({ setToast }: { setToast: (message: string) => 
     const response = await fetch("/api/control/paper-trading", { cache: "no-store" });
     const payload = await response.json() as { accounts?: PaperAccount[]; orders?: PaperOrder[]; positions?: PaperPosition[]; error?: string;protection?:{online:boolean} };
     if (!response.ok) throw new Error(payload.error || "虚拟盘数据加载失败");
+    setLoaded(true);
+    setRefreshFailed(false);
     setAccounts(payload.accounts ?? []);
     setOrders(payload.orders ?? []);
     setPositions(payload.positions ?? []);
@@ -48,14 +52,14 @@ export function PaperTradingView({ setToast }: { setToast: (message: string) => 
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void load().catch((error) => setToast(error instanceof Error ? error.message : "虚拟盘数据加载失败"));
+      void load().catch((error) => { setRefreshFailed(true); setToast(error instanceof Error ? error.message : "虚拟盘数据加载失败"); });
     }, 0);
     return () => window.clearTimeout(timer);
   }, [load, setToast]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void load().catch(()=>setProtectionOnline(false));
+      void load().catch(()=>{ setProtectionOnline(false); setRefreshFailed(true); });
     }, 5_000);
     return () => window.clearInterval(timer);
   }, [load, setToast]);
@@ -87,6 +91,12 @@ export function PaperTradingView({ setToast }: { setToast: (message: string) => 
     finally { setBusy(false); }
   }
 
+  const visiblePositions = positionsOnly ? positions.filter(position => position.status === "OPEN") : positions;
+  const positionsTable = (
+    <section className="panel"><div className="panel-head"><div><h3>虚拟持仓</h3><p>{positionsOnly ? "当前查看 PAPER 虚拟持仓。查看实盘策略持仓，请在顶部选择 LIVE。" : "平仓按当前公共标记价格结算。"}</p>{refreshFailed && loaded && <small role="status">刷新失败，当前显示上次读取的记录。</small>}</div></div><div className="table-shell"><table><thead><tr><th>账户</th><th>合约</th><th>方向</th><th>数量</th><th>开仓价</th><th>已实现盈亏</th><th>状态</th>{!positionsOnly && <th>操作</th>}</tr></thead><tbody>{visiblePositions.length ? visiblePositions.map((position) => <tr key={position.id}><td>{accounts.find((account) => account.id === position.paperAccountId)?.accountId ?? "-"}</td><td>{position.symbol}</td><td>{position.direction === "LONG" ? "做多" : "做空"}</td><td>{position.quantity}</td><td>{position.entryPrice}</td><td>{position.realizedPnlUsdt.toFixed(4)}</td><td>{position.status}</td>{!positionsOnly && <td>{position.status === "OPEN" ? <button type="button" className="table-action-btn paper-close-action" disabled={busy} onClick={() => void updatePaper({ action: "CLOSE_POSITION", id: position.id }, "虚拟持仓已按实时标记价平仓")}>立即平仓</button> : "已结束"}</td>}</tr>) : <tr><td colSpan={positionsOnly ? 7 : 8}>{refreshFailed ? "虚拟持仓刷新失败" : loaded ? "暂无虚拟持仓" : "正在读取虚拟持仓…"}</td></tr>}</tbody></table></div></section>
+  );
+  if (positionsOnly) return <div className="work-page">{positionsTable}</div>;
+
   return <div className="work-page">
     <section className="panel" role="status">后台虚拟保护：{protectionOnline?"运行中，关闭页面后仍持续执行":"未就绪，请核对后台服务"}。保证金按持仓名义价值预留；虚拟盈亏不包含资金费或真实盘口滑点。保护按首个触发价全平，不模拟实盘分档退出。</section>
     <section className="panel">
@@ -115,7 +125,7 @@ export function PaperTradingView({ setToast }: { setToast: (message: string) => 
     {editing&&<section className="panel" aria-label="虚拟持仓保护设置"><h3>{editing.symbol} 虚拟保护设置</h3><label className="field">止盈价（留空关闭）<input type="number" step="any" value={takePrice} onChange={e=>setTakePrice(e.target.value)} /></label><label className="field">止损价（留空关闭）<input type="number" step="any" value={stopPrice} onChange={e=>setStopPrice(e.target.value)} /></label><button disabled={busy} onClick={()=>void updatePaper({action:"UPDATE_PROTECTION",id:editing.id,revision:editing.revision,takeProfitPlan:takePrice?[Number(takePrice)]:[],stopLossPlan:stopPrice?[Number(stopPrice)]:[]},"虚拟保护已更新")}>保存虚拟保护</button><button onClick={()=>setEditing(null)}>取消</button></section>}
     <section className="panel"><h3>保护与结算明细</h3>{positions.filter(p=>accounts.find(a=>a.accountId===accountId)?.id===p.paperAccountId).map(p=><div key={p.id}>#{p.id} {p.symbol} · {p.status} · 止盈 {p.takeProfitPlanJson} · 止损 {p.stopLossPlanJson} · 退出 {p.exitReason??"—"} {p.status==="OPEN"&&<button onClick={()=>{setEditing(p);setTakePrice(String(JSON.parse(p.takeProfitPlanJson)[0]??""));setStopPrice(String(JSON.parse(p.stopLossPlanJson)[0]??""));}}>编辑虚拟保护 #{p.id}</button>}</div>)}{orders.filter(o=>accounts.find(a=>a.accountId===accountId)?.id===o.paperAccountId).map(o=><div key={o.id}>订单 #{o.id} · {o.symbol} · {o.exitReason??"开仓 / 加减仓"} · {o.status} · 毛盈亏 {o.realizedPnlUsdt.toFixed(6)} · 手续费 {o.feeUsdt.toFixed(6)} USDT</div>)}</section>
     <section className="panel"><div className="stats-grid">{accounts.map((account) => <article key={account.accountId}><span>{account.accountId}</span><strong>{account.balanceUsdt.toFixed(2)}</strong><small>USDT · 可用 {account.availableBalanceUsdt.toFixed(2)}</small></article>)}</div></section>
-    <section className="panel"><div className="panel-head"><div><h3>虚拟持仓</h3><p>独立账本，不计入实盘仓位；平仓按当前公共标记价格结算。</p></div></div><div className="table-shell"><table><thead><tr><th>账户</th><th>合约</th><th>方向</th><th>数量</th><th>开仓价</th><th>已实现盈亏</th><th>状态</th><th>操作</th></tr></thead><tbody>{positions.length ? positions.map((position) => <tr key={position.id}><td>{accounts.find((account) => account.id === position.paperAccountId)?.accountId ?? "-"}</td><td>{position.symbol}</td><td>{position.direction === "LONG" ? "做多" : "做空"}</td><td>{position.quantity}</td><td>{position.entryPrice}</td><td>{position.realizedPnlUsdt.toFixed(4)}</td><td>{position.status}</td><td>{position.status === "OPEN" ? <button type="button" className="table-action-btn paper-close-action" disabled={busy} onClick={() => void updatePaper({ action: "CLOSE_POSITION", id: position.id }, "虚拟持仓已按实时标记价平仓")}>立即平仓</button> : "已结束"}</td></tr>) : <tr><td colSpan={8}>暂无虚拟持仓</td></tr>}</tbody></table></div></section>
+    {positionsTable}
     <section className="panel"><div className="panel-head"><div><h3>最近虚拟订单</h3><p>可用于验证模型来源、成交和订单生命周期。</p></div></div><div className="table-shell"><table><thead><tr><th>合约</th><th>方向</th><th>类型</th><th>数量</th><th>成交价</th><th>状态</th><th>操作</th></tr></thead><tbody>{orders.map((order) => <tr key={order.id}><td>{order.symbol}</td><td>{order.direction === "LONG" ? "做多" : "做空"}</td><td>{order.orderType}</td><td>{order.quantity}</td><td>{order.averagePrice ?? "等待成交"}</td><td>{order.status}</td><td>{order.status === "NEW" ? <button type="button" className="table-action-btn" disabled={busy} onClick={() => void updatePaper({ action: "CANCEL_ORDER", id: order.id }, "虚拟限价单已撤销")}>撤单</button> : "-"}</td></tr>)}</tbody></table></div></section>
   </div>;
 }
