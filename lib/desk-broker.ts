@@ -214,6 +214,7 @@ export async function prepareExecution(
             quantityStep: r.step,
             reduceVerification: book.reduceVerification,
             onRequestDispatch: exitTrace?.dispatched,
+            onCommandClaimed: () => exitTrace?.mark("exitCommandClaimed"),
           });
       if (exitTrace) {
         exitTrace.proxyDispatched(receipt.proxyDispatchedAt);

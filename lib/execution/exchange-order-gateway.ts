@@ -32,9 +32,9 @@ function mapExitError(error:unknown):never{
   throw error;
 }
 
-export async function submitLiveReduceMarketOrder(credentials: Credentials, order: Parameters<typeof reduceMarket>[1] & Scope) {
+export async function submitLiveReduceMarketOrder(credentials: Credentials, order: Parameters<typeof reduceMarket>[1] & Scope & {onCommandClaimed?:()=>void}) {
   try{return requireConfirmedExit(await coordinateExit(env.DB, {accountKey:accountKey(order.executionScope),symbol:order.symbol,side:order.positionSide,requestId:order.clientOrderId,quantity:order.quantity,orderType:"MARKET"}, {
-    submit:()=>reduceMarket(credentials,order),lookup:id=>lookup(credentials,order.symbol,id),definitelyNotSubmitted,
+    submit:()=>{order.onCommandClaimed?.();return reduceMarket(credentials,order);},lookup:id=>lookup(credentials,order.symbol,id),definitelyNotSubmitted,
   }));}catch(error){return mapExitError(error);}
 }
 

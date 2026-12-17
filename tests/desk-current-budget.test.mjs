@@ -38,7 +38,7 @@ async function fixture({available=20,unknown=false,permission=true,preparationFa
    sent.push({id:t.id,close:t.close,size:t.size});return unknown?undefined:'exchange-'+sent.length;
  };},async lookup(credential,p,t){queries++;return {id:t.exchangeId,filled:unknown?0:t.size,price:100,status:unknown?'UNKNOWN':'FILLED'};},async cancelTicket(){throw Error('Unexpected cancellation');},async manageNative(){throw Error('Unexpected native protection');}};
  const modules={
-  'cloudflare:workers':{env:{DB:f.db}},'drizzle-orm':{and(){},eq(){}},'../db':{getDb:()=>chain},'../db/schema':{exchangeCredentials:{},tradingAccounts:{},userAccess:{},runtimeControls:{}},
+  'cloudflare:workers':{env:{DB:f.db}},'drizzle-orm':{and(){},eq(){},sql(){return {};}},'../db':{getDb:()=>chain},'../db/schema':{exchangeCredentials:{},tradingAccounts:{},userAccess:{},runtimeControls:{}},
   './control-access-policy':{resolveStoredAccess:()=>({permissions:rights})},'./live-trading-control':{liveTradingAllowedByServer:async()=>true},
   './desk-plan':plans,'./desk-market':{deskRule:async()=>({...rule,time:Date.now()})},'./desk-partial-protection':partial,'./strategy-live-dispatch-guard':dispatch,'./desk-broker':broker,
   './desk-missing-order':missing,

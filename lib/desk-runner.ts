@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import { exchangeCredentials, tradingAccounts, userAccess, runtimeControls } from "../db/schema";
 import { resolveStoredAccess } from "./control-access-policy";
@@ -42,9 +42,24 @@ export async function authorize(
   live = true,
   exit = false,
 ) {
+  return (await readAuthorization(owner,p,iv,live,exit)).c;
+}
+
+async function readAuthorization(
+  owner:string, p:Plan, iv:string|undefined, live:boolean, exit:boolean,
+  exitPlanId?:string, onRead?:()=>void,
+) {
+  // The exit needs the peer's side, allocation and outstanding order IDs,
+  // not its full history. Read them with authorization in one SQLite snapshot.
+  const peerJson = exitPlanId ? sql<string|null>`(SELECT json_object(
+      'config',json_object('side',json_extract(config,'$.side'),'leverage',json_extract(config,'$.leverage'),'margin',json_extract(config,'$.margin')),
+      'state',json_object('leg',json_extract(state,'$.leg'),'ticket',json_extract(state,'$.ticket'),'protectionTicket',json_extract(state,'$.protectionTicket')))
+      FROM desk_plans WHERE owner=${owner} AND account=${p.accountId} AND symbol=${p.symbol} AND active=1 AND id<>${exitPlanId} LIMIT 1)` : sql<null>`NULL`;
   const db = getDb();
   const [row] = await db
-    .select({ c: exchangeCredentials, a: tradingAccounts, u: userAccess, serverEnabled: runtimeControls.enabled })
+    .select({ c: exchangeCredentials, a: {accountType:tradingAccounts.accountType,executionMode:tradingAccounts.executionMode,isActive:tradingAccounts.isActive,riskLocked:tradingAccounts.riskLocked,maxLeverage:tradingAccounts.maxLeverage},
+      u: {role:userAccess.role,dataScope:userAccess.dataScope,permissionsJson:userAccess.permissionsJson,isActive:userAccess.isActive,mustChangePassword:userAccess.mustChangePassword},
+      serverEnabled: runtimeControls.enabled, peerJson })
     .from(exchangeCredentials)
     .innerJoin(
       tradingAccounts,
@@ -64,6 +79,7 @@ export async function authorize(
       ),
     )
     .limit(1);
+  onRead?.();
   check(
     row &&
       row.a.accountType === "STRATEGY" &&
@@ -72,7 +88,7 @@ export async function authorize(
       (!iv || row.c.apiKeyIv === iv),
     "仅限绑定一致的实盘子账户",
   );
-  if (!live) return row.c;
+  if (!live) return row;
   const rights = resolveStoredAccess(row.u).permissions;
   check(
     row.u.isActive &&
@@ -102,7 +118,7 @@ export async function authorize(
     );
     check(p.cap <= row.c.maxOrderNotionalUsdt, "超过账户单笔限额");
   }
-  return row.c;
+  return row;
 }
 export async function heartbeat() {
   const r = await env.DB.prepare(
@@ -124,16 +140,18 @@ export async function save(
   s: State,
   delay = 0,
   expectedPeer?: string | null,
+  onWriteReady?:()=>void,
 ) {
   const now = Date.now();
   const active = Number(
     !!s.native || !!s.ticket || !!s.protectionTicket || !!s.leg || (!s.done && !s.paused),
   );
-  const res = await env.DB.prepare(
+  const stateJson = JSON.stringify(s);
+  const write = env.DB.prepare(
     "UPDATE OR IGNORE desk_plans SET state=?,active=?,revision=revision+1,due=?,updated=? WHERE id=? AND owner=? AND revision=? AND deleted=0 AND (?=0 OR (SELECT other.id || ':' || coalesce(json_extract(other.state,'$.leg'),'') FROM desk_plans other WHERE other.owner=desk_plans.owner AND other.account=desk_plans.account AND other.symbol=desk_plans.symbol AND other.active=1 AND other.id<>desk_plans.id LIMIT 1) IS ?)",
   )
     .bind(
-      JSON.stringify(s),
+      stateJson,
       active,
       now + delay,
       now,
@@ -142,11 +160,12 @@ export async function save(
       row.revision,
       Number(expectedPeer !== undefined),
       expectedPeer ?? null,
-    )
-    .run();
+    );
+  onWriteReady?.();
+  const res = await write.run();
   if (res.meta.changes !== 1) return false;
   row.revision++;
-  row.state = JSON.stringify(s);
+  row.state = stateJson;
   row.active = active;
   return true;
 }
@@ -242,10 +261,16 @@ async function run(row: Row) {
       if (ticket) {
         const exitTrace = ticket.close ? startDeskExitExecutionTiming(ticket.id) : undefined;
         if (exitTrace) s.lastExitExecution = exitTrace.timing;
-        const [, peer] = await Promise.all([
-          authorize(row.owner, p, row.credential_iv, true, ticket.close),
-          peerPlan(row.owner, p, row.id),
-        ]);
+        // Kraken and entry paths still need the full peer plan.
+        const combinedExit = ticket.close && p.venue === "BINANCE_USDM";
+        const peer = combinedExit
+          ? await readAuthorization(row.owner,p,row.credential_iv,true,true,row.id,
+              () => exitTrace?.mark("initialAccessRead")).then(access =>
+                access.peerJson ? JSON.parse(access.peerJson) as ReturnType<typeof unpack> : undefined)
+          : (await Promise.all([
+              authorize(row.owner,p,row.credential_iv,true,ticket.close),
+              peerPlan(row.owner,p,row.id),
+            ]))[1];
         exitTrace?.mark("authorizedAndPeerChecked");
         if (peer?.state.ticket && (p.venue!=='BINANCE_USDM'||peer.config.side===ticket.side)) {
           s.error = ticket.close
@@ -289,13 +314,14 @@ async function run(row: Row) {
           exitTrace,
         );
         exitTrace?.mark("executionPrepared");
-        await authorize(row.owner, p, row.credential_iv, true, ticket.close);
+        await readAuthorization(row.owner,p,row.credential_iv,true,ticket.close,undefined,
+          () => exitTrace?.mark("finalAccessRead"));
         exitTrace?.mark("finalAuthorization");
         check(Date.now() - rule.time < 15000, "行情已过期，请重新确认");
         ticket.signalPrice = rule.price;
         s.ticket = ticket;
         // Commit the client ID before any order write. A lost response is queried, never replayed.
-        if (!(await save(row, s, 60000, expectedPeer))) {
+        if (!(await save(row, s, 60000, expectedPeer, () => exitTrace?.mark("ticketWriteReady")))) {
           delete s.ticket;
           s.error = "同合约持仓变化，本次未发单";
           if (p.mode === "MANUAL" && !s.leg) s.paused = true;
