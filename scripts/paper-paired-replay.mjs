@@ -42,6 +42,7 @@ const experiments=[
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_25',entryFraction:.25},
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50',entryFraction:.5},
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50_BTC_SHORT',entryFraction:.5,btcShortWait:new Map()},
+  {...book('TREND_SCALE_OUT'),variant:'BTC_SHORT_REJECTION_1M',entryFraction:.5,btcShortWait:new Map(),waitMinute:new Map()},
   {...book('TREND_SCALE_OUT'),variant:'BOX_MARKET_50_STOP_075',entryFraction:.5,stopFactor:.75},
   {...book('TREND_SCALE_OUT'),variant:'HARD_STOP_075',stopFactor:.75},
 ];
@@ -53,6 +54,28 @@ for(const a of allBooks){a.eligible=new Set();a.maxDrawdown=0;}
 function account(a){let gross=0,u=0,res=0;const syms=new Set();for(const x of a.positions.values()){gross+=x.left*x.entry;u+=x.sign*x.left*((marks.get(x.sym)?.price??x.entry)-x.entry);syms.add(x.sym);}for(const o of a.openOrders.values())if(o.open){res+=o.reserve;syms.add(o.sym);}
  return {gross,margin:gross/p.leverage,equity:a.cash+u,avail:a.cash+u-gross/p.leverage-res,res,syms};}
 const quarterHistory=new Map();
+const btcStrength={};
+function updateStrength(bars,now){
+ for(const bar of [...bars].sort((a,b)=>a.openTime-b.openTime)){
+   if(bar.closed===false || bar.closeTime>=now || bar.openTime%900000 || bar.closeTime!==bar.openTime+899999 || ![bar.high,bar.low,bar.close].every(v=>Number.isFinite(v)&&v>0))continue;
+   const s=btcStrength,prev=s.bar;
+   if(prev && prev.openTime>=bar.openTime)continue;
+   if(!prev || bar.openTime!==prev.openTime+900000){
+     Object.assign(s,{bar,n:0,tr:0,plus:0,minus:0,dx:0,adx:null,value:null});continue;
+   }
+   const up=bar.high-prev.high,down=prev.low-bar.low,decay=s.n>=14?13/14:1;
+   s.tr=s.tr*decay+Math.max(bar.high,prev.close)-Math.min(bar.low,prev.close);
+   s.plus=s.plus*decay+(up>down&&up>0?up:0);
+   s.minus=s.minus*decay+(down>up&&down>0?down:0);
+   s.bar=bar;s.n++;
+   if(s.n<14)continue;
+   const plus=s.tr?100*s.plus/s.tr:0,minus=s.tr?100*s.minus/s.tr:0;
+   const dx=plus+minus?100*Math.abs(plus-minus)/(plus+minus):0;
+   if(s.n<=27)s.dx+=dx;
+   if(s.n>=27)s.adx=s.n===27?s.dx/14:(13*s.adx+dx)/14;
+   s.value={plus,minus,adx:s.adx};
+ }
+}
 function retainClosedQuarters(symbol,bars,now){
   const history=quarterHistory.get(symbol)??new Map();
   quarterHistory.set(symbol,history);
@@ -107,23 +130,40 @@ function shortWaitReason(signal,hourly,regime){
   if(!['TREND_DOWN','PHASE_DOWN','RANGE_DOWN'].includes(regime))return 'BTC_REGIME_NOT_DOWN';
   return null;
 }
+let minutes={},minuteStudyStart;
+const immediate=experiments.find(a=>a.variant==='BOX_MARKET_50_BTC_SHORT');
+const delayed=experiments.find(a=>a.waitMinute);
+function rejectedHigh(bar,since,now){
+ if(!bar)return false;
+ const [start,open,high,low,close]=bar,end=start+60000;
+ return start>=since && end<=now && now-end<60000 && high>Math.max(open,close) && low<=Math.min(open,close) && close<=(high+low)/2;
+}
 let lastAt;
 let gapMs=0;
 for await(const r of records){
  if(r.header){assert.equal(r.b.revision,header.b.revision);assert.deepEqual(r.policy,header.policy);candles.clear();continue;}
  if(!r.rows?.length || (lastAt && r.at<=lastAt))continue;
- if(lastAt&&r.at-lastAt>10000)gapMs+=r.at-lastAt;lastAt=r.at;if(r.ks){candles.clear();for(const [s,k] of Object.entries(r.ks)){candles.set(s,k);retainClosedQuarters(s,k,r.at);}}
+ if(lastAt&&r.at-lastAt>10000)gapMs+=r.at-lastAt;lastAt=r.at;if(r.ks){candles.clear();for(const [s,k] of Object.entries(r.ks)){candles.set(s,k);retainClosedQuarters(s,k,r.at);if(s==='BTCUSDT')updateStrength(k,r.at);}}
+ if(r.minutes){minutes=r.minutes;if(Object.values(minutes).some(v=>v[0]+60000<=r.at && r.at-v[0]-60000<60000))minuteStudyStart??=r.at;}
  limitStudy.observe(r.at,r.quotes);
  const fresh=new Map();for(const [sym,price,t] of r.rows){if(r.at-t>5000||t>r.at+2000||!(price>0))continue;fresh.set(sym,{price,t});marks.set(sym,{price,t});}
  longBreakStudy.observe(r.at,fresh);
  for(const a of allBooks){
  for(const [key,o] of a.openOrders){const m=fresh.get(o.sym);if(!m||m.t<=o.dispatchAt)continue;
  const side=o.open?o.side:opposite(o.side),price=m.price*(side==='LONG'?1+slip:1-slip),pos=a.positions.get(key);
+ if(!o.open && pos.side==='SHORT' && r.at-pos.openedAt<=180000)pos.mae3=Math.max(pos.mae3??0,(m.price/pos.entry-1)*100);
  const delta=paperTransition(o.open?undefined:{quantity:pos.left,entry_price:pos.entry,direction:pos.side},side,o.q,price,rate);
  a.cash+=delta.cashDelta;a.fees+=delta.fee;a.gross+=delta.gross;
  if(o.open){a.positions.set(key,{...o,entry:price,left:o.q,original:o.q,openedAt:r.at,entryFee:delta.fee,state:{},realized:-delta.fee});}
  else{pos.left=delta.left;pos.realized+=delta.cashDelta;if(o.reason==='TREND_TP')pos.state.firstFilledQuantity=(pos.state.firstFilledQuantity??0)+o.q;if(!pos.left)a.positions.delete(key);}
- a.fills.push({...o,fillAt:r.at,fillQuoteAt:m.t,fill:price,fee:delta.fee,gross:delta.gross,roundNet:!o.open&&!pos.left?pos.realized:null});a.openOrders.delete(key);
+ a.fills.push({...o,fillAt:r.at,fillQuoteAt:m.t,fill:price,fee:delta.fee,gross:delta.gross,mae3:pos?.mae3??0,roundNet:!o.open&&!pos.left?pos.realized:null});a.openOrders.delete(key);
+ }
+ if(a===immediate||a===delayed){
+   for(const x of a.positions.values()){
+     const m=fresh.get(x.sym);
+     if(x.side==='SHORT'&&m&&r.at-x.openedAt<=180000)
+       x.mae3=Math.max(x.mae3??0,(m.price/x.entry-1)*100);
+   }
  }
  const ac=account(a);a.peak=Math.max(ac.equity,a.peak);a.maxDrawdown=Math.max(a.maxDrawdown,1-ac.equity/a.peak);a.maxMargin=Math.max(a.maxMargin,ac.margin+ac.res);
  for(const [key,x] of a.positions){const m=fresh.get(x.sym);if(!m||a.openOrders.has(key))continue;
@@ -161,10 +201,17 @@ for await(const r of records){
    const reason=shortWaitReason(btcSignal?.direction,hourlyContext('BTCUSDT',r.at,'SHORT'),marketRegime('BTCUSDT',r.at));
    if(reason){a.btcShortWait.set(id,reason);continue;}
  }
+ if(minuteStudyStart && a.waitMinute && sig.direction==='SHORT'){
+   // Admit only a signal actually submitted by A, while it is still eligible.
+   if(!immediate.seen.has(id))continue;
+   const since=a.waitMinute.get(id)??r.at;
+   a.waitMinute.set(id,since);
+   if(!rejectedHigh(minutes[sym],since,r.at))continue;
+ }
  if(a===books[1]){
    limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice,box,id);
  }
- a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,regime:marketRegime(sym,r.at),btcRegime:marketRegime('BTCUSDT',r.at),hourlyContext:hourlyContext(sym,r.at,sig.direction),btcHourlyContext:hourlyContext('BTCUSDT',r.at,sig.direction),btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
+ a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,btcDmi15m:btcStrength.bar?.openTime===Math.floor(r.at/900000)*900000-900000?btcStrength.value:null,regime:marketRegime(sym,r.at),btcRegime:marketRegime('BTCUSDT',r.at),hourlyContext:hourlyContext(sym,r.at,sig.direction),btcHourlyContext:hourlyContext('BTCUSDT',r.at,sig.direction),btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }
 function directionalResults(fills) {
@@ -236,7 +283,28 @@ function compareEntries(side, since) {
 const comparisons=Object.fromEntries(['LONG','SHORT'].map(side=>[side,{
   historical:compareEntries(side,0),forward:compareEntries(side,forwardStart)
 }]));
-fs.writeFileSync(output+'.tmp',JSON.stringify({comparisons,start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,boxMatchedExitNet:limitStudy.boxSettlement(books[1].fills,rate),limitStudy:Object.fromEntries(limitStudy.groups),books:report.slice(0,2),experiments:report.slice(2),initialEquity:b.equity},null,2));
+const shortEntries = wallet => new Map(wallet.fills.filter(f=>f.open && f.side==='SHORT' && f.dispatchAt>=minuteStudyStart).map(f=>[f.signal,f]));
+const baselineEntries=shortEntries(immediate), delayedEntries=shortEntries(delayed);
+const paired=[...baselineEntries.keys()].filter(id=>delayedEntries.has(id));
+function outcomes(wallet,ids){
+ const cohort=new Set(ids);
+ const exits=wallet.fills.filter(f=>!f.open && cohort.has(f.signal));
+ const closed=exits.filter(f=>f.roundNet!=null);
+ const first=new Map();
+ for(const fill of exits)if(!first.has(fill.signal))first.set(fill.signal,fill.reason);
+ return {closed:closed.length,net:closed.reduce((s,f)=>s+f.roundNet,0),
+   stoppedFirst:closed.filter(f=>['STOP','STRUCTURE_INVALID'].includes(first.get(f.signal))).length,
+   meanSampledMae3Percent:closed.length?closed.reduce((s,f)=>s+f.mae3,0)/closed.length:null};
+}
+const closedIds = wallet => new Set(wallet.fills.filter(f=>f.roundNet!=null).map(f=>f.signal));
+const acIds=closedIds(immediate),bcIds=closedIds(delayed);
+const pairedClosed=paired.filter(id=>acIds.has(id)&&bcIds.has(id));
+const expired=[...baselineEntries.keys()].filter(id=>!delayed.seen.has(id)&&lastAt>=Number(id.split(':').at(-1))+1800000);
+const expiredWaiting=expired.filter(id=>delayed.waitMinute.has(id));
+const minuteComparison={start:minuteStudyStart??null,baseEntries:baselineEntries.size,delayedEntries:delayedEntries.size,
+ pairedClosed:pairedClosed.length,baseline:outcomes(immediate,pairedClosed),delayed:outcomes(delayed,pairedClosed),
+ expiredUnfilled:expired.length,expiredAfterWaiting:expiredWaiting.length,missedWinners:immediate.fills.filter(f=>expiredWaiting.includes(f.signal)&&f.roundNet>0).length};
+fs.writeFileSync(output+'.tmp',JSON.stringify({minuteComparison,comparisons,start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,boxMatchedExitNet:limitStudy.boxSettlement(books[1].fills,rate),limitStudy:Object.fromEntries(limitStudy.groups),books:report.slice(0,2),experiments:report.slice(2),initialEquity:b.equity},null,2));
 console.log(JSON.stringify(report.map(({fills,worst,...x})=>x)));
 
 fs.renameSync(output+'.tmp',output);

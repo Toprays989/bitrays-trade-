@@ -42,6 +42,7 @@ def record():
     name = "ticks-{}-{}.jsonl".format(start, os.getpid())
     with (directory / name).open("x") as stream:
         write(stream, dict(config, header=True, start=start))
+        last_minutes = None
         index = 0
         while time.time() * 1000 - start < 3600000:
             data = {}
@@ -63,6 +64,13 @@ def record():
                                        r["bidQuantity"], r["askPrice"], r["askQuantity"]]
                                       for r in payload.get("rows", []) if payload.get("connected") and r["fresh"]]
             except (OSError, ValueError, KeyError):
+                pass
+            try:
+                minutes = json.loads((directory / "minute-cache.json").read_text())
+                if minutes != last_minutes:
+                    data["minutes"] = minutes
+                    last_minutes = minutes
+            except (OSError, ValueError):
                 pass
             if rows:
                 data["rows"] = [[r["symbol"], r["markPrice"], r["time"], r["receivedAt"]] for r in rows]
