@@ -159,6 +159,9 @@ function observeGrace(now,fresh){
     const x=g.position,m=fresh.get(x.sym);
     if(!m||m.t<=g.lastQuote)continue;
     const gap=m.t-g.lastQuote>10000;
+    // An unseen excursion could touch the hard stop or change the fill.
+    // Keep the observed path for diagnostics, but exclude it from matched P&L.
+    if(gap || (g.pending && now-g.pending.at>10000))g.gapObserved=true;
     g.lastQuote=m.t;
     if(g.pending && m.t>g.pending.at){
       const {q,kind}=g.pending,price=m.price*(1-slip);
@@ -174,7 +177,9 @@ function observeGrace(now,fresh){
     if((books[1].peak-ac.equity)/books[1].peak*100>=b.daily_loss_limit_percent)kind='DRAWDOWN';
     else if(m.price<=hard)kind='STOP';
     else if(x.state.protectPrice!==undefined && m.price<=x.state.protectPrice)kind='PROTECT';
-    else if(g.waiting && (gap || fourHourUp(x.sym,now)!==true || btcWeak(now)!==false))kind='CONTEXT_EXIT';
+    else if(g.waiting && gap)kind='DATA_GAP';
+    else if(g.waiting && fourHourUp(x.sym,now)!==true)kind='SYMBOL_CONTEXT_EXIT';
+    else if(g.waiting && btcWeak(now)!==false)kind='BTC_CONTEXT_EXIT';
     else if(g.waiting && now-g.start>60000)kind='TIMEOUT';
     else if(g.waiting && m.price<=x.structure){
       if(now-g.start<60000)continue;
@@ -376,12 +381,19 @@ const minuteComparison={start:minuteStudyStart??null,baseEntries:baselineEntries
 const baselineNet=new Map(books[1].fills.filter(f=>f.roundNet!=null).map(f=>[f.signal,f.roundNet]));
 function graceSummary(since){
  const samples=[...graceTrades].filter(([,g])=>g.start>=since);
- const pairs=samples.filter(([id,g])=>g.closed&&baselineNet.has(id)).map(([id,g])=>({
+ const complete=samples.filter(([id,g])=>g.closed&&baselineNet.has(id));
+ const gaps=samples.filter(([,g])=>g.gapObserved);
+ const pairs=complete.filter(([,g])=>!g.gapObserved).map(([id,g])=>({
    signal:id,recovered:g.recovered,reason:g.reason,original:baselineNet.get(id),delayed:g.net,delta:g.net-baselineNet.get(id)
  }));
- return {eligible:samples.length,recovered:samples.filter(([,g])=>g.recovered).length,closed:pairs.length,
-   delta:pairs.reduce((sum,p)=>sum+p.delta,0),worse:pairs.filter(p=>p.delta<0).length,
-   worstExtraLoss:Math.max(0,...pairs.map(p=>-p.delta)),pairs};
+ function outcomes(rows){
+   return {count:rows.length,delta:rows.reduce((sum,p)=>sum+p.delta,0),
+     worse:rows.filter(p=>p.delta<0).length,worstExtraLoss:rows.reduce((worst,p)=>Math.max(worst,-p.delta),0)};
+ }
+ return {eligible:samples.length,recovered:samples.filter(([,g])=>g.recovered&&!g.gapObserved).length,
+   closed:pairs.length,pending:samples.length-complete.length,gapObserved:gaps.length,
+   excludedClosed:complete.length-pairs.length,...outcomes(pairs),afterRecovery:outcomes(pairs.filter(p=>p.recovered)),
+   withoutRecovery:outcomes(pairs.filter(p=>!p.recovered)),pairs};
 }
 const longGrace={forwardStart:graceStart,missingContextSignals:missingGraceContext.size,
  historical:graceSummary(0),forward:graceSummary(graceStart)};
