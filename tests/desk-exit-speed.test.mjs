@@ -13,6 +13,7 @@ test('real DESK exit reuses one fresh position read and durably claims the ID be
     assert.equal(f.calls.filter(c=>c.path==='/fapi/v3/positionRisk').length,1);
     assert.equal(f.calls.find(c=>c.path==='/fapi/v3/positionRisk').params.symbol,'AAAUSDT');
     assert.equal(f.calls.find(c=>c.path==='/fapi/v1/openOrders').params.symbol,'AAAUSDT');
+    assert.equal(f.calls.filter(c=>c.path==='/fapi/v1/time').length,1);
     const t=s.lastExitExecution;assert.ok(t.phasesMs.positionVerified<=t.phasesMs.exchangeBookReady);assert.ok(t.phasesMs.openOrdersVerified<=t.phasesMs.exchangeBookReady);assert.equal(t.outcome,'ACKNOWLEDGED');assert.equal(t.verificationSource,'PREPARED');
     assert.ok(t.appDispatchedAt>=t.decidedAt);assert.ok(t.decisionToAppDispatchMs>=t.phasesMs.ticketPersisted);
     assert.ok(t.proxyDispatchedAt>=t.appDispatchedAt);assert.equal(t.targetMs,20);
@@ -29,7 +30,7 @@ test('expired verification refreshes the position rather than bypassing safety',
 });
 
 test('missing position, foreign orders and revoked permissions cannot use the fast path',async()=>{
-  for(const options of [{foreignOrder:true},{quantity:0},{permission:false},{serverEnabled:false}]){
+  for(const options of [{foreignOrder:true},{ownerConflict:true},{quantity:0},{permission:false},{serverEnabled:false}]){
     const f=deskExitRuntime(options);try{
       if(options.quantity===0)f.setQuantity(0);if(options.permission===false)f.setPermission(false);
       await f.tick();assert.equal(f.calls.filter(c=>c.method==='POST').length,0);assert.ok(f.state().error);

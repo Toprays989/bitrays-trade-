@@ -13,6 +13,7 @@ import {
 import { signedPost, reconcile, type Intent } from "./kraken-execution";
 import {
   getLiveAccountPositionSnapshots,
+  protectiveReadClock,
   getBinanceLiveAccountBalance,
   signedLiveRequest,
   submitLiveEntryOrder,
@@ -144,9 +145,9 @@ export async function prepareExecution(
       return result.result === "success" ? ack?.order_id : undefined;
     };
   }
-  const [keys] = await Promise.all([binance(c), assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK")]);
-  exitTrace?.mark("ownershipAndKeysReady");
+  const verifyOwner = () => assertPositionManager(c.ownerEmail, p.accountId, p.symbol, "DESK");
   if (c.exchange === "BINANCE_SPOT") {
+    const [keys] = await Promise.all([binance(c), verifyOwner()]);
     const [account, orders] = await Promise.all([
       getBinanceSpotAccount(keys),
       getBinanceSpotOpenOrders(keys, symbol),
@@ -169,18 +170,31 @@ export async function prepareExecution(
         ).orderId,
       );
   }
-  const [book, orders] = await Promise.all([
-    getLiveAccountPositionSnapshots(keys, t.close ? symbol : undefined).then(book => {
-      exitTrace?.mark("positionVerified");
-      return book;
-    }),
-    signedLiveRequest<unknown[]>(keys, "GET", "/fapi/v1/openOrders", {
-      symbol,
-    }).then(orders => {
-      exitTrace?.mark("openOrdersVerified");
-      return orders;
-    }),
-  ]);
+  // After LIVE authorization and binding checks, signed reads can overlap the
+  // ownership lookup. All three must succeed before preparing any write.
+  const ownership = verifyOwner().then(() => exitTrace?.mark("ownerVerified"));
+  const readBook = async () => {
+    const keys = await binance(c);
+    if (!t.close) await ownership;
+    exitTrace?.mark("readKeysReady");
+    const readClock = t.close ? protectiveReadClock() : undefined;
+    const [book, orders] = await Promise.all([
+      getLiveAccountPositionSnapshots(keys, t.close ? symbol : undefined, {
+        readClock, onRequestDispatch: () => exitTrace?.mark("positionReadSent"),
+      }).then(book => {
+        exitTrace?.mark("positionVerified");
+        return book;
+      }),
+      signedLiveRequest<unknown[]>(keys, "GET", "/fapi/v1/openOrders", {symbol}, {
+        readClock, onRequestDispatch: () => exitTrace?.mark("openOrdersReadSent"),
+      }).then(orders => {
+        exitTrace?.mark("openOrdersVerified");
+        return orders;
+      }),
+    ]);
+    return {keys, book, orders};
+  };
+  const [{keys, book, orders}] = await Promise.all([readBook(), ownership]);
   exitTrace?.mark("exchangeBookReady");
   const positions = book.positions.filter((x) => x.symbol === symbol);
   if(!t.close&&peerSettings)check(p.leverage===peerSettings.leverage&&p.margin===peerSettings.margin,'同合约多空共享杠杆与保证金模式，须与已有反向仓保持一致');

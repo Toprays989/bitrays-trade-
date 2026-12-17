@@ -72,7 +72,7 @@ export function deskExitRuntime(options = {}) {
   const broker=load('lib/desk-broker.ts',{
     'cloudflare:workers':{env},'./desk-plan':plans,'./desk-direction-book':directionBook,
     './desk-missing-order':missing,'./binance-usdm-live':adapter,'./execution/exchange-order-gateway':gateway,
-    './position-management-owner':{assertPositionManager:async()=>{assert.equal(f.sql.prepare("SELECT count(*) n FROM position_management_owners WHERE manager<>'DESK'").get().n,0);}},
+    './position-management-owner':{assertPositionManager:async()=>{if(options.ownerConflict)throw Error('仓位管理归属冲突');assert.equal(f.sql.prepare("SELECT count(*) n FROM position_management_owners WHERE manager<>'DESK'").get().n,0);}},
     './credential-vault':{decryptCredential:async()=> 'mock-key',credentialContext:()=>''},
   },{},options.sources?.['lib/desk-broker.ts']);
   const guardedBroker={...broker,async prepareExecution(...args){

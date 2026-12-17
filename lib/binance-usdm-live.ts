@@ -261,6 +261,11 @@ async function serverTime(protectiveClose = false) {
   }
 }
 
+// Request-scoped clock shared only by the two reads of one authorized exit.
+export function protectiveReadClock() {
+  return serverTime(true);
+}
+
 async function fetchServerTime(protectiveClose = false) {
   const startedAt = Date.now();
   const response = await timedFetch(`${liveBaseUrl()}/fapi/v1/time`, {
@@ -1153,13 +1158,14 @@ export async function signedLiveRequest<T>(
   params: Record<string, string | number | boolean> = {},
   options: {
     protectiveClose?: boolean;
+    readClock?: ReturnType<typeof protectiveReadClock>;
     /** A timed-out exchange write may already have executed remotely. */
     executionUnknownOnTimeout?: boolean;
     onRequestDispatch?: (at: number) => void;
   } = {},
 ) {
   const requestStartedAt = Date.now();
-  const clock = await serverTime(Boolean(options.protectiveClose));
+  const clock = await (method === "GET" && options.readClock ? options.readClock : serverTime(Boolean(options.protectiveClose)));
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params))
     query.set(key, String(value));
@@ -1823,6 +1829,7 @@ export async function getLivePositionSnapshots(
 export async function getLiveAccountPositionSnapshots(
   credentials: { apiKey: string; secretKey: string },
   symbol?: string,
+  readOptions: Pick<NonNullable<Parameters<typeof signedLiveRequest>[4]>, "readClock" | "onRequestDispatch"> = {},
 ) {
   const verificationStartedAt = performance.now();
   const positions = await signedLiveRequest<LivePositionRiskRow[]>(
@@ -1830,7 +1837,7 @@ export async function getLiveAccountPositionSnapshots(
     "GET",
     "/fapi/v3/positionRisk",
     symbol ? { symbol } : {},
-    { protectiveClose: true },
+    { ...readOptions, protectiveClose: true },
   );
   if (!Array.isArray(positions.data))
     throw new BinanceLiveError("Binance 实盘仓位返回格式异常", 502);
