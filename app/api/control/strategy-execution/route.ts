@@ -48,6 +48,7 @@ export async function PATCH(request:Request){
     if(prior)tradingAssert(Number(body.revision)===prior.revision,"执行配置已被修改，请刷新后重试");
     const now=Date.now();
     if(body.action==='SYMBOLS'){
+      tradingAssert(JSON.parse(strategy.config_json).model!=='BTC_5M_MARGIN_PAPER','BTC 波段实验仅支持 BTCUSDT');
       tradingAssert(prior,'请先配置执行绑定');
       const policy=parseStrategyRiskPolicy({...JSON.parse(prior.policy_json),allowedSymbols:body.allowedSymbols});
       const catalog=new Set((await getBinanceLiveContractUniverse()).map(c=>c.symbol));
@@ -68,6 +69,16 @@ export async function PATCH(request:Request){
     }
     tradingAssert(body.action==="SAVE"||body.action==="START","执行操作无效");
     const account=body.environment==="PAPER"?String(body.accountId??"").trim().toUpperCase():String(body.accountId??"").trim();
+    if(JSON.parse(strategy.config_json).model==="BTC_5M_MARGIN_PAPER"){
+      tradingAssert(body.environment==="PAPER"&&prior?.environment==="PAPER"&&prior.account_id===account,"BTC 波段实验仅使用已绑定的虚拟账户");
+      tradingAssert(body.action==="START","BTC 波段实验使用冻结的 5 分钟规则");
+      const perm=await requirePermission(request,"trade:manual:create");if(isResponse(perm))return perm;
+      const health=await env.DB.prepare("SELECT seen,errors FROM paper_runner_heartbeat WHERE id=1").first<{seen:number;errors:number}>();
+      tradingAssert(health&&now-health.seen<20000&&!health.errors,"虚拟保护后台尚未就绪");
+      const result=await env.DB.prepare("UPDATE strategy_execution_bindings SET enabled=1,revision=revision+1,updated_at=? WHERE strategy_id=? AND owner_email=? AND revision=? AND environment='PAPER'").bind(now,id,user.email,prior.revision).run();
+      tradingAssert(result.meta.changes===1,"执行配置已变化");
+      return Response.json({environment:"PAPER",enabled:true});
+    }
     const environment=validateExecutionBinding(body.environment,account);
     const policy=environment==="LIVE"?parseLiveStrategyPolicy(body.policy):parseStrategyRiskPolicy(body.policy);
     const publishedModel=JSON.parse(strategy.config_json).model;

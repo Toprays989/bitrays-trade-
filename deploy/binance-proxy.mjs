@@ -43,6 +43,7 @@ import {
 import { createMarkPriceHistory } from "./mark-price-history.mjs";
 import { StrategyKlineCache } from "./strategy-kline-cache.mjs";
 
+let btcFiveClosed=null;
 const strategyKlines=new StrategyKlineCache();
 let strategyKlineSocket=null,strategyKlineSubscribed=new Set(),strategyKlineSeedBusy=false,strategyKlineSequence=0,strategyKlineRetryAt=0;
 function maintainStrategyKlines(){
@@ -52,13 +53,17 @@ function maintainStrategyKlines(){
     const socket=new WebSocket("wss://fstream.binance.com/market/stream");strategyKlineSocket=socket;
     socket.addEventListener("message",event=>{
       if(strategyKlineSocket!==socket)return;
-      try{const msg=JSON.parse(String(event.data)),k=(msg.data??msg).k;if(k?.i!=="15m")return;strategyKlines.ingest(k.s,[[k.t,k.o,k.h,k.l,k.c,k.v,k.T]],{websocket:true,closed:k.x});}catch{/* ignore malformed frame */}
+      try{const msg=JSON.parse(String(event.data)),k=(msg.data??msg).k;if(k?.i==="5m"&&k.s==="BTCUSDT"&&k.x){
+        const c={openTime:Number(k.t),closeTime:Number(k.T),open:Number(k.o),high:Number(k.h),low:Number(k.l),close:Number(k.c),closed:true};
+        if(c.openTime%300000===0&&c.closeTime===c.openTime+299999&&[c.open,c.high,c.low,c.close].every(p=>Number.isFinite(p)&&p>0)&&(!btcFiveClosed||c.openTime>btcFiveClosed.openTime))btcFiveClosed=c;
+        return;
+      }if(k?.i!=="15m")return;strategyKlines.ingest(k.s,[[k.t,k.o,k.h,k.l,k.c,k.v,k.T]],{websocket:true,closed:k.x});}catch{/* ignore malformed frame */}
     });
     const retire=()=>{if(strategyKlineSocket!==socket)return;strategyKlineSocket=null;strategyKlineSubscribed.clear();strategyKlineRetryAt=Date.now()+5000;};
     socket.addEventListener("close",retire);socket.addEventListener("error",retire);
   }
   if(strategyKlineSocket?.readyState===WebSocket.OPEN){
-    const send=(method,symbols)=>{if(symbols.length)strategyKlineSocket.send(JSON.stringify({method,params:symbols.map(s=>`${s.toLowerCase()}@kline_15m`),id:++strategyKlineSequence}));};
+    const send=(method,symbols)=>{if(symbols.length)strategyKlineSocket.send(JSON.stringify({method,params:symbols.flatMap(s=>s==="BTCUSDT"?["btcusdt@kline_15m","btcusdt@kline_5m"]:[`${s.toLowerCase()}@kline_15m`]),id:++strategyKlineSequence}));};
     const wanted=new Set(strategyKlines.entries.keys());
     send("UNSUBSCRIBE",[...strategyKlineSubscribed].filter(s=>!wanted.has(s)));
     send("SUBSCRIBE",[...wanted].filter(s=>!strategyKlineSubscribed.has(s)));strategyKlineSubscribed=wanted;
@@ -1993,7 +1998,7 @@ async function forward(request, response) {
       if(!symbols.length||symbols.length>100||symbols.some(s=>!/^[A-Z0-9]{2,25}USDT$/.test(s)))return json(response,400,{error:"请选择有效的合约"});
       try{strategyKlines.watch(symbols);maintainStrategyKlines();}catch{return json(response,503,{error:"系统K线缓存订阅暂不可用"});}
       recordStat("GET","/market/strategy-klines","cacheServed");
-      return json(response,200,{rows:symbols.map(s=>strategyKlines.read(s)),source:"SYSTEM_15M_KLINE_WEBSOCKET"});
+      return json(response,200,{rows:symbols.map(s=>({...strategyKlines.read(s),...(s==="BTCUSDT"&&btcFiveClosed?{five:[btcFiveClosed]}:{})})),source:"SYSTEM_15M_KLINE_WEBSOCKET"});
     }
     if (incoming.pathname === "/market/volatility") return handleMarketVolatility(incoming, response);
     if (incoming.pathname === "/market/global-liquidations")

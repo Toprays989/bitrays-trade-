@@ -82,3 +82,30 @@ test('reversal keeps a single open PAPER position and paused accounts retain exi
  assert.equal((await runPaperCycle(f.db,marks(96))).closed,1);assert.equal(f.position(),undefined);f.check();
  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM paper_fills').get().n,3);f.sqlite.close();
 });
+
+import {runBtcSwing,BTC_SWING} from '../lib/btc-swing-paper.ts';
+test('BTC five-minute PAPER limit, direction, reservation, net trigger and final settlement',async()=>{
+ for(const direction of ['LONG','SHORT'])for(const reason of ['TAKE_PROFIT','STOP_LOSS']){
+  const f=fixture(),now=Date.now(),slot=Math.floor(now/300000)*300000,bound=Math.floor(now/900000)*900000;
+  const policy={model:BTC_SWING,allowedSymbols:['BTCUSDT'],maxPositions:1,orderNotionalUsdt:200,maxGrossNotionalUsdt:200};
+  f.sqlite.exec("INSERT INTO strategies VALUES(10,'RUNNING')");
+  const b={strategy_id:10,owner_email:'owner',environment:'PAPER',account_id:'PAPER-TEST',enabled:1,revision:2,config_version:2,policy_json:JSON.stringify(policy)};
+  f.sqlite.prepare("INSERT INTO strategy_execution_bindings(strategy_id,owner_email,environment,account_id,enabled,revision,config_version,policy_json,created_at,updated_at) VALUES(10,'owner','PAPER','PAPER-TEST',1,2,2,?,0,0)").run(b.policy_json);
+  const bar=(t,w)=>({openTime:t,closeTime:t+w-1,open:100,high:101,low:99,close:direction==='LONG'?101:99,closed:true});
+  const row={symbol:'BTCUSDT',price:100,time:now,candles:[3,2,1].map(i=>bar(bound-i*900000,900000)),rule:{minNotionalUsdt:5,minOrderQty:.01,quantityStep:.01}};
+  const five=[bar(slot-300000,300000)],limit=direction==='LONG'?99:101;
+  const order=await runBtcSwing(f.db,b,row,five,now);
+  assert.equal(order.state,'NEW');
+  assert.ok(Math.abs(f.check().available_balance_usdt-(10000-order.quantity*limit/5))<1e-8);
+  assert.equal((await runBtcSwing(f.db,b,row,five,now)).state,'MANAGED');
+  assert.equal((await runPaperCycle(f.db,marks(limit))).filled,1);
+  const sign=direction==='LONG'?1:-1;
+  assert.equal((await runPaperCycle(f.db,marks(limit*(1+sign*.0201)))).closed,0);
+  const px=limit*(1+sign*(reason==='TAKE_PROFIT'?.022:-.006));
+  assert.equal((await runPaperCycle(f.db,marks(px))).closed,1);
+  const net=order.quantity*(sign*(px-limit)-.0004*(limit+px));
+  assert.ok(Math.abs(f.check().balance_usdt-10000-net)<1e-8);
+  assert.equal(f.sqlite.prepare('select exit_reason from paper_orders order by id desc limit 1').get().exit_reason,reason);
+  assert.equal(f.check().balance_usdt,f.check().available_balance_usdt);f.sqlite.close();
+ }
+});

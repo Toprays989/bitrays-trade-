@@ -49,6 +49,14 @@ export function decideManagedExit(position: {direction:"LONG"|"SHORT";entry_pric
   const exit=decidePositionExit(position.direction,price,{take,stop},now);
   if(exit)return exit;
   const policy=JSON.parse(position.exit_policy_json??"{}") as {model?:string;holdMs?:number};
+  if(policy.model==="BTC_5M_MARGIN_PAPER"){
+    const fee=Number(JSON.parse(position.exit_policy_json!).exitFeeBps)/10000;
+    if(!costs?.known||!position.quantity||!Number.isFinite(fee))throw Error("等待虚拟成交费用核对");
+    const sign=position.direction==="LONG"?1:-1;
+    const net=(price-position.entry_price)*position.quantity*sign-costs.entryFeesUsdt-price*position.quantity*fee;
+    const roi=net/(position.quantity*position.entry_price/5);
+    return roi<=-.03?"STOP_LOSS":roi>=.10?"TAKE_PROFIT":null;
+  }
   if(policy.model===QUICK_TREND_MODEL&&(policy as QuickExitPolicy).trend?.mode==="TREND_SCALE_OUT"){const q=policy as QuickExitPolicy;return position.direction==="LONG"?price<=q.structurePrice?"STRUCTURE_INVALID":null:price>=q.structurePrice?"STRUCTURE_INVALID":null;}
   if(policy.model===QUICK_TREND_MODEL)return quickExitReason({direction:position.direction,entryPrice:position.entry_price,price,quantity:position.quantity??0,openedAt:position.opened_at,policy:policy as QuickExitPolicy,costs,now});
   if(policy.model==="SIMPLE_REBOUND"){

@@ -4,7 +4,7 @@ export const MAX_QUICK_STRATEGY_POSITIONS = 20;
 export const FIFTEEN_MINUTES = 900_000;
 export type TrendCandle = {openTime:number;closeTime:number;open:number;high:number;low:number;close:number;closed?:boolean};
 export type QuickSignal = {symbol:string;direction:"LONG"|"SHORT";referencePrice:number;signalAt:number;candleAt:number;structurePrice:number};
-export type QuickMarketRow = {symbol:string;price:number;time:number;candles:TrendCandle[];rule:{quantityStep:number;minOrderQty:number;minNotionalUsdt:number}};
+export type QuickMarketRow = {symbol:string;price:number;time:number;candles:TrendCandle[];five?:TrendCandle[];rule:{quantityStep:number;minOrderQty:number;minNotionalUsdt:number}};
 
 // Three consecutive, fully closed exchange candles, ending at the latest boundary.
 export function quickTrendSignal(row:QuickMarketRow,now=Date.now()):QuickSignal|null{

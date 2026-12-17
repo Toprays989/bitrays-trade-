@@ -17,10 +17,11 @@ export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Pro
     if(!price){errors++;continue;}
     try{
       let costs;
-      if(JSON.parse(p.exit_policy_json).model===QUICK_TREND_MODEL){
+      const model=JSON.parse(p.exit_policy_json).model;
+      if(model===QUICK_TREND_MODEL||model==="BTC_5M_MARGIN_PAPER"){
         const entry=await db.prepare("SELECT COALESCE(SUM(o.fee_usdt),0) fees,COALESCE(SUM(o.filled_quantity),0) quantity FROM paper_orders o WHERE o.position_id=? AND o.direction=? AND o.status='FILLED' AND o.exit_reason IS NULL").bind(p.id,p.direction).first<{fees:number;quantity:number}>();
         const a=await db.prepare("SELECT fee_rate_bps FROM paper_accounts WHERE owner_email=? AND account_id=?").bind(p.owner_email,p.account_id).first<{fee_rate_bps:number}>();
-        const policy=JSON.parse(p.exit_policy_json);policy.exitFeeBps=Math.max(policy.exitFeeBps,a?.fee_rate_bps??0);if(policy.trend)policy.trend.exitFeeBps=policy.exitFeeBps;
+        const policy=JSON.parse(p.exit_policy_json);policy.exitFeeBps=model==="BTC_5M_MARGIN_PAPER"?a?.fee_rate_bps:Math.max(policy.exitFeeBps,a?.fee_rate_bps??0);if(policy.trend)policy.trend.exitFeeBps=policy.exitFeeBps;
         p.exit_policy_json=JSON.stringify(policy);
         costs={known:!!entry&&entry.quantity>0,entryFeesUsdt:entry?entry.fees*p.quantity/entry.quantity:0,fundingUsdt:0,quantity:p.quantity,observedAt:Date.now()};
       }
@@ -52,7 +53,9 @@ export async function runPaperCycle(db:PaperDb,readMarks:(symbols:string[])=>Pro
     // A preceding protective exit may already have cancelled this order.
     if(!await db.prepare("SELECT id FROM paper_orders WHERE id=? AND status='NEW'").bind(o.id).first())continue;
     try{
-      const frozenRevision=JSON.parse(o.exit_policy_json).entryBindingRevision;
+      const policy=JSON.parse(o.exit_policy_json);
+      if(policy.model==="BTC_5M_MARGIN_PAPER"&&Date.now()>=policy.expiresAt){await changePaper(db,o.owner_email,"CANCEL_ORDER",o.id,`EXPIRED-${o.id}`);continue;}
+      const frozenRevision=policy.entryBindingRevision;
       const binding=o.manager_key==="MANUAL"?null:await db.prepare("SELECT revision FROM strategy_execution_bindings WHERE strategy_id=? AND owner_email=? AND account_id=? AND environment='PAPER' AND enabled=1 AND config_version=? AND revision=? AND EXISTS(SELECT 1 FROM json_each(policy_json,'$.allowedSymbols') WHERE value=?) AND EXISTS(SELECT 1 FROM strategies WHERE id=strategy_execution_bindings.strategy_id AND status<>'ARCHIVED')").bind(o.strategy_id,o.owner_email,o.account_id,o.config_version,Number.isInteger(frozenRevision)?frozenRevision:null,o.symbol).first<{revision:number}>();
       if(o.manager_key!=="MANUAL"&&!binding){await changePaper(db,o.owner_email,"CANCEL_ORDER",o.id,`PAUSED-LIMIT-${o.id}`);continue;}
       const price=marks.get(o.symbol);
