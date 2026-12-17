@@ -415,6 +415,7 @@ export function SemiAutoOpportunityView({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           strategyId: Number(strategyId),
+          environment:executionEnvironment,paperAccountId,
           symbol,
           direction,
           thesis,

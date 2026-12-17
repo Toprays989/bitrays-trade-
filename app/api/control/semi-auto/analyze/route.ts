@@ -1,7 +1,8 @@
+import {strategyEntryQuantity} from "../../../../../lib/strategy-order-sizing";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../../../../db";
 import {
-  contractSymbols,
+  contractSymbols,paperAccounts,strategyExecutionBindings,
   exchangeCredentials,
   semiAutoAnalyses,
   strategies,
@@ -42,6 +43,7 @@ export const dynamic = "force-dynamic";
 const MAX_ANALYSES_PER_OWNER = 1_000;
 
 type RequestBody = {
+  environment?:"PAPER"|"LIVE";paperAccountId?:string;
   strategyId?: number;
   symbol?: string;
   direction?: SemiAutoDirection;
@@ -118,6 +120,25 @@ export async function POST(request: Request) {
   // 半自动链路由运营明确指定目标合约。自动扫描范围只约束该大脑自主找币，
   // 不应阻止运营使用同一已发布大脑验证系统合约池中的其他合约。
 
+  const paper=body.environment==="PAPER";
+  let analysisAccount=strategy.accountId;
+  let quickSizing: {cap:number;mode:"EXCHANGE_MINIMUM"|"FIXED_NOTIONAL";multiple:number}|undefined;
+  if(paper){
+    const [a]=await db.select().from(paperAccounts).where(and(eq(paperAccounts.ownerEmail,user.email),eq(paperAccounts.accountId,body.paperAccountId??""))).limit(1);
+    if(!a||a.status!=="ACTIVE")return Response.json({error:"请选择启用的 PAPER 账户"},{status:409});
+    analysisAccount=a.accountId;
+  }
+  if(!config.trend||!config.execution||!config.risk){
+    const [b]=await db.select().from(strategyExecutionBindings).where(and(eq(strategyExecutionBindings.strategyId,strategy.id),eq(strategyExecutionBindings.ownerEmail,user.email))).limit(1);
+    const p=b&&JSON.parse(b.policyJson),x=p?.exitSettings;
+    if(!paper||p?.model!=="QUICK_TREND_15M"||x?.mode!=="TREND_SCALE_OUT"||![p.leverage,p.stopLossPercent,p.orderNotionalUsdt,x.firstTargetR,x.finalTargetR,x.firstClosePercent].every(v=>Number.isFinite(v)&&v>0))
+      return Response.json({error:"该大脑没有适用于当前半自动执行环境的风控配置"},{status:409});
+    const risk=p.stopLossPercent*p.leverage;
+    Object.assign(config,{trend:{atrPeriod5m:14,volumeRatio3m:1.2},execution:{leverage:p.leverage,orderType:"MARKET",maxOrderNotionalUsdt:p.orderNotionalUsdt/p.leverage,targetOrderNotionalUsdt:p.orderNotionalUsdt/p.leverage},
+      risk:{stopLossPercent:risk,takeProfitSteps:[{profitPercent:risk*x.firstTargetR,closePercent:x.firstClosePercent},{profitPercent:risk*x.finalTargetR,closePercent:100-x.firstClosePercent}],trailingActivationPercent:risk*x.trailActivateR,trailingDrawdownPercent:risk*x.trailActivateR*x.givebackPercent/100}});
+    quickSizing={cap:p.orderNotionalUsdt,mode:p.sizingMode,multiple:p.minimumOrderMultiplier??1};
+  }
+  if(!paper){
   const [[account], [credential]] = await Promise.all([
     db
       .select()
@@ -154,6 +175,7 @@ export async function POST(request: Request) {
       { status: 409 },
     );
 
+  }
   try {
     // Start the public order-flow window before the slower operator analysis.
     // It remains observational and cannot delay or authorize an order.
@@ -294,7 +316,7 @@ export async function POST(request: Request) {
       contract.minNotionalUsdt,
       mark.markPrice,
     );
-    const quantity = alignOrderQuantityUp(
+    const quantity = quickSizing?strategyEntryQuantity(quickSizing.cap,mark.markPrice,contract,quickSizing.mode,quickSizing.multiple):alignOrderQuantityUp(
       Math.max(configuredNotional / mark.markPrice, minimumQuantity),
       contract.minOrderQty,
       contract.quantityStep,
@@ -339,7 +361,7 @@ export async function POST(request: Request) {
     const plan =
       effectiveDecision.verdict === "EXECUTABLE" && entryStructureBaseline
         ? {
-            accountId: strategy.accountId,
+            accountId: analysisAccount,
             symbol,
             direction: body.direction,
             orderType,
@@ -402,7 +424,7 @@ export async function POST(request: Request) {
       .insert(semiAutoAnalyses)
       .values({
         ownerEmail: user.email,
-        accountId: strategy.accountId,
+        accountId: analysisAccount,
         strategyId: strategy.id,
         brainKey: strategy.brainKey,
         configVersion: strategy.configVersion,
@@ -477,7 +499,7 @@ export async function POST(request: Request) {
         .insert(semiAutoAnalyses)
         .values({
           ownerEmail: user.email,
-          accountId: strategy.accountId,
+          accountId: analysisAccount,
           strategyId: strategy.id,
           brainKey: strategy.brainKey,
           configVersion: strategy.configVersion,

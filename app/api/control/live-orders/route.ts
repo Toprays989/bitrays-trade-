@@ -848,6 +848,7 @@ async function createLiveOrder(request: Request) {
           and(
             eq(semiAutoAnalyses.id, orderContext.analysisRecordId),
             eq(semiAutoAnalyses.ownerEmail, user.email),
+            eq(semiAutoAnalyses.accountId, contextStrategy!.accountId),
             eq(semiAutoAnalyses.strategyId, orderContext.strategyId),
             eq(semiAutoAnalyses.configVersion, orderContext.strategyConfigVersion),
             eq(semiAutoAnalyses.symbol, symbol),
