@@ -32,22 +32,6 @@ export function StrategyExecutionPanel({setToast,onRule}:{setToast:(text:string)
   if(!b){setMinimumMultiplier("1");setAccount("");setEnvironment("PAPER");setSymbols([]);setSizingMode("EXCHANGE_MINIMUM");setSlots("2");setAmount("20");setCap("100");setLeverage("5");setStop("1");setExit(defaultTrendExitSettings());return;}
   const p=JSON.parse(b.policy_json);setMinimumMultiplier(String(p.minimumOrderMultiplier??1));setEnvironment(b.environment as "PAPER"|"LIVE");setAccount(b.account_id);setSymbols(p.allowedSymbols);setSizingMode(p.sizingMode??"FIXED_NOTIONAL");setSlots(String(p.maxPositions));setAmount(String(b.environment==="LIVE"?p.orderNotionalUsdt/(p.leverage??1):p.orderNotionalUsdt));setCap(String(p.maxGrossNotionalUsdt));setLeverage(String(p.leverage??1));setStop(String(p.stopLossPercent??1));setExit(p.exitSettings??defaultTrendExitSettings());
  }
- async function closePosition(job:NonNullable<Snapshot["jobs"]>[number]){
-  const state=JSON.parse(job.state);
-  const leg=state.leg;
-  if(!leg?.left||!window.confirm(`实盘市价平仓：${job.account_id} · ${job.symbol} · ${leg.side==="SHORT"?"空":"多"} · ${leg.left}。确认退出该方向全部余仓？策略将继续评估新信号。`))return;
-  setBusy(true);
-  try{
-   const r=await fetch("/api/control/desk",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
-    action:"CLOSE",id:job.desk_plan_id,revision:job.revision,environment:"LIVE",
-    legId:state.lastAt,expectedSize:leg.left,confirmation:`LIVE ${job.account_id} ${job.symbol} CLOSE`
-   })});
-   const result=await readJsonResponse<{error?:string}>(r);
-   if(!r.ok)throw Error(result.error??"平仓请求未获确认，请核对持仓");
-   setToast("DESK 已接收平仓请求，等待成交核对");
-  }catch(e){setToast(e instanceof Error?e.message:"请刷新核对平仓状态");}
-  finally{try{await load();}catch{setToast("持仓状态刷新失败，请刷新后核对成交");}finally{setBusy(false);}}
- }
  async function pause(id:number){const b=data.bindings.find(x=>x.strategy_id===id);if(!b)return;setBusy(true);try{const r=await fetch("/api/control/strategy-execution",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({action:"PAUSE",strategyId:id,revision:b.revision})});const v=await readJsonResponse<{error?:string}>(r);if(!r.ok)throw Error(v.error);setToast("已暂停新增订单，已有持仓继续由后台保护");await load();}catch(e){setToast(e instanceof Error?e.message:"暂停失败");}finally{setBusy(false);}}
  async function saveSymbols(){if(!binding)return;setSaveError("");setBusy(true);try{const r=await fetch("/api/control/strategy-execution",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({action:"SYMBOLS",strategyId,revision:draftRevision,allowedSymbols:symbols,confirmation})});const v=await readJsonResponse<{error?:string;message?:string}>(r);if(!r.ok)throw Error(v.error);setToast(v.message??"合约已更新");setDialogAction(null);await load();}catch(e){const text=e instanceof Error?e.message:"更新失败";setSaveError(text);setToast(text);}finally{setBusy(false);}}
  const slotsValid=Number.isInteger(Number(slots))&&Number(slots)>=1&&Number(slots)<=MAX_QUICK_STRATEGY_POSITIONS;
@@ -86,8 +70,7 @@ export function StrategyExecutionPanel({setToast,onRule}:{setToast:(text:string)
     {result?.error&&<p role="alert">{deskDisplayError(result.error)}</p>}
     {held.map(j=>{
      const state=JSON.parse(j.state);
-     return <p key={j.desk_plan_id}>{j.account_id} · {j.symbol} · {state.leg.side==="SHORT"?"空":"多"} {state.leg.left} · {deskPhase(j.active,state,j.settlement_state)} · <a href="?view=position">查看仓位管理</a>{" "}
-      <button disabled={busy||!!state.ticket||!!state.forceClose||!(state.leg.left>0)} onClick={()=>void closePosition(j)}>{state.forceClose?"平仓处理中":"手动平仓"}</button></p>;
+     return <p key={j.desk_plan_id}>{j.account_id} · {j.symbol} · {state.leg.side==="SHORT"?"空":"多"} {state.leg.left} · {deskPhase(j.active,state,j.settlement_state)} · <a href="?view=position">查看仓位管理</a></p>;
     })}
     <details><summary>最近退出与结算</summary>{data.jobs?.filter(j=>j.strategy_id===strategy.id&&!JSON.parse(j.state).leg).slice(0,5).map(j=>{const v=j.settlement_json?JSON.parse(j.settlement_json):null;return <p key={j.desk_plan_id}>{j.symbol} · {deskPhase(j.active,JSON.parse(j.state),j.settlement_state)} · {j.settlement_state}{v?.netUsdt!==null&&v?.netUsdt!==undefined?` · 净盈亏 ${Number(v.netUsdt).toFixed(6)} USDT`:""}</p>;})}</details>
    </details>

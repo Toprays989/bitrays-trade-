@@ -45,6 +45,25 @@ export function DeskLedger({
     [query, setQuery] = useState(""),
     [mode, setMode] = useState("ALL"),
     [limit, setLimit] = useState(20);
+  const [closing,setClosing]=useState<string|null>(null);
+  const [feedback,setFeedback]=useState("");
+  async function closePosition(job:DeskReadJob){
+    const {config,state}=job, leg=state.leg;
+    if(!leg || closing || state.forceClose || state.ticket)return;
+    const side=leg.side==="SHORT"?"空":"多";
+    if(!window.confirm(`实盘市价平仓：${config.accountId} · ${config.symbol} · ${side} · ${leg.left}。确认平掉该计划的全部余仓并停止此计划继续开仓？`))return;
+    setClosing(job.id);
+    try{
+      const response=await fetch("/api/control/desk",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
+        action:"CLOSE",id:job.id,revision:job.revision,environment:"LIVE",legId:state.lastAt,expectedSize:leg.left,
+        confirmation:`LIVE ${config.accountId} ${config.symbol} CLOSE`
+      })});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.error||"平仓请求未获确认，请核对持仓");
+      setFeedback(`${config.symbol} ${side}仓已申请平仓，等待成交核对`);
+    }catch(e){setFeedback(e instanceof Error?e.message:"请刷新核对平仓状态");}
+    finally{setClosing(null);setRefresh(value=>value+1);}
+  }
   useEffect(() => {
     let alive = true,
       busy = false;
@@ -138,7 +157,7 @@ export function DeskLedger({
     book = kind === "positions",
     rows = book ? positions : orders;
   const columns = book
-    ? ["仓位 / 来源", "数量 / 杠杆", "开仓均价", "标记价", "浮动毛盈亏", "后台管理 / 止盈止损"]
+    ? ["仓位 / 来源", "数量 / 杠杆", "开仓均价", "标记价", "浮动毛盈亏", "后台管理 / 止盈止损", "操作"]
     : [
         "合约 / 来源",
         "记录时间",
@@ -233,6 +252,7 @@ export function DeskLedger({
           清除本栏筛选
         </button>
       </div>
+      {book && feedback && <p role="status">{feedback}</p>}
       {error ? (
         <p role="alert">{error}</p>
       ) : !updated ? (
@@ -296,6 +316,7 @@ export function DeskLedger({
                           {pnl(x.gross)} {unit(x.venue)}
                         </td>
                         <td data-label={columns[5]}><DeskProtectionDetails job={jobsById.get(x.plan)!} now={serverNow} /></td>
+                        <td data-label={columns[6]}><button type="button" className="table-action-btn" disabled={closing!==null||!!jobsById.get(x.plan)?.state.ticket||!!jobsById.get(x.plan)?.state.forceClose} onClick={()=>void closePosition(jobsById.get(x.plan)!)}>{closing===x.plan||jobsById.get(x.plan)?.state.forceClose?"平仓处理中":"平仓"}</button></td>
                       </tr>
                     ))
                   : orders.slice(0, limit).map((x) => (
