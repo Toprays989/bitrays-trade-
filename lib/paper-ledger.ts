@@ -159,8 +159,14 @@ export async function changePaper(db:PaperDb, owner:string, action:"CANCEL_ORDER
   paperCheck(target&&target.account_id.startsWith("PAPER-"),"虚拟对象不存在");
   const requestKey=`${owner}:${target.account_id}:${requestId}`;
   const intentJson=JSON.stringify({action,id,take,stop,expectedRevision});
-  const prior=await db.prepare("SELECT intent_json FROM paper_execution_events WHERE request_key=?").bind(requestKey).first<{intent_json:string}>();
-  if(prior){paperCheck(prior.intent_json===intentJson,"请求编号与虚拟操作不符");return {replayed:true};}
+  async function alreadyApplied() {
+    const prior = await db.prepare("SELECT intent_json FROM paper_execution_events WHERE request_key=?")
+      .bind(requestKey).first<{intent_json:string}>();
+    if (!prior) return false;
+    paperCheck(prior.intent_json === intentJson, "请求编号与虚拟操作不符");
+    return true;
+  }
+  if (await alreadyApplied()) return {replayed:true};
   paperCheck(target.status===(action==="CANCEL_ORDER"?"NEW":"OPEN"),"虚拟对象已成交、已撤销或已关闭");
   if(action==="UPDATE_PROTECTION")paperCheck(expectedRevision===target.revision,"虚拟仓位已变化，请刷新后重试");
   const event=crypto.randomUUID(),now=Date.now(),gate="EXISTS(SELECT 1 FROM paper_execution_events WHERE event_id=?)";
@@ -170,8 +176,9 @@ export async function changePaper(db:PaperDb, owner:string, action:"CANCEL_ORDER
   else writes.push(q(`UPDATE paper_positions SET take_profit_plan_json=?,stop_loss_plan_json=?,revision=revision+1,updated_at=? WHERE id=? AND status='OPEN' AND revision=? AND ${gate}`,[JSON.stringify(take),JSON.stringify(stop),now,id,target.revision,event]));
   writes.push(q(`UPDATE paper_accounts SET revision=revision+1,updated_at=?,available_balance_usdt=balance_usdt-coalesce((SELECT SUM(quantity*entry_price/(${paperLeverageSql})) FROM paper_positions WHERE paper_account_id=? AND status='OPEN'),0)-coalesce((SELECT SUM((quantity-filled_quantity)*limit_price/(${paperLeverageSql})) FROM paper_orders WHERE paper_account_id=? AND status='NEW'),0) WHERE id=? AND ${gate}`,[now,target.paper_account_id,target.paper_account_id,target.paper_account_id,event]));
   const results=await db.batch(writes);
-  paperCheck(results[0].meta.changes===1,"虚拟账户状态已变化，请使用原请求编号重试");
-  return {replayed:false};
+  if (results[0].meta.changes === 1) return {replayed:false};
+  if (await alreadyApplied()) return {replayed:true};
+  throw new Error("虚拟账户状态已变化，请使用原请求编号重试");
 }
 
 export async function closePaper(db: PaperDb, owner: string, positionId: number, price: number, reason: PaperIntent["reason"], requestId: string, expectedRevision?:number) {

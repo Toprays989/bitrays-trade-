@@ -193,3 +193,72 @@ test("two grid fills rebase both displayed protection prices and DESK exits on t
   const a=check();assert.equal(a.balance_usdt,a.available_balance_usdt);sqlite.close();
  }
 });
+
+for (const winner of ["cancel", "fill"]) {
+ test("grid cancel racing a second fill commits only the " + winner + " result", async () => {
+  const {db, sqlite, position, check} = fixture();
+  try {
+   const policy = {model:"CONFIRMED_DESK", quantity:2, leverage:2, minimum:.01, step:.01, notional:1,
+    gridCells:[{price:99,size:1},{price:97,size:1}],
+    confirmedOrder:{source:"GRID",take:[],stop:[],hardStop:50,activation:0,giveback:0,cancelAfterMs:180000}};
+   const {order} = await executePaper(db, intent({sourceBusiness:"GRID",exitPolicy:policy,orderType:"LIMIT",limitPrice:99}));
+   await runPaperCycle(db, marks(99));
+   const before = check();
+   const cancel = connection => changePaper(connection,"owner","CANCEL_ORDER",order.id,"cancel-grid-remainder");
+   let interleaved = false;
+   // Run the competing transaction after the losing operation reads its snapshot, before it commits.
+   const delayed = {...db, async batch(statements) {
+    if (!interleaved) {
+     interleaved = true;
+     if (winner === "cancel") await cancel(db);
+     else await runPaperCycle(db, marks(97));
+    }
+    return db.batch(statements);
+   }};
+   if (winner === "cancel") {
+    await runPaperCycle(delayed, marks(97));
+    const after = check();
+    assert.equal(after.balance_usdt,before.balance_usdt);
+    assert.ok(Math.abs(after.available_balance_usdt-before.available_balance_usdt-99/2)<1e-8);
+    assert.deepEqual(await cancel(db),{replayed:true});
+    assert.equal(check().revision,after.revision);
+   } else {
+    await assert.rejects(cancel(delayed),/已变化/);
+    await assert.rejects(cancel(db),/已成交、已撤销或已关闭/);
+   }
+   assert.ok(interleaved);
+   const size = winner === "cancel" ? 1 : 2;
+   const persisted = sqlite.prepare("SELECT status,filled_quantity FROM paper_orders WHERE id=?").get(order.id);
+   assert.equal(persisted.status,winner === "cancel" ? "CANCELED" : "FILLED");
+   assert.equal(persisted.filled_quantity,size);
+   assert.equal(position().quantity,size);
+   assert.ok(Math.abs(check().balance_usdt-check().available_balance_usdt-position().entry_price*size/2)<1e-8);
+   await runPaperCycle(db,marks(60));
+   await runPaperCycle(db,marks(60));
+   const fills = sqlite.prepare("SELECT count(*) n,count(DISTINCT execution_event_id) unique_n FROM paper_fills").get();
+   assert.equal(fills.n,size+1);
+   assert.equal(fills.unique_n,fills.n);
+   assert.equal(position(),undefined);
+   assert.equal(check().available_balance_usdt,check().balance_usdt);
+  } finally { sqlite.close(); }
+ });
+}
+
+test("concurrent identical PAPER cancels acknowledge one committed cancellation", async () => {
+ const {db,sqlite,check}=fixture();
+ try {
+  const {order}=await executePaper(db,intent({orderType:"LIMIT",limitPrice:90}));
+  const before=check();
+  const cancel=()=>changePaper(db,"owner","CANCEL_ORDER",order.id,"same-cancel");
+  const results=await Promise.all([cancel(),cancel()]);
+  assert.deepEqual(results.map(result=>result.replayed).sort(),[false,true]);
+  const after=check();
+  assert.equal(after.revision,before.revision+1);
+  assert.equal(after.balance_usdt,before.balance_usdt);
+  assert.equal(after.available_balance_usdt,after.balance_usdt);
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM paper_execution_events WHERE request_key=?").get("owner:PAPER-TEST:same-cancel").n,1);
+  const other=await executePaper(db,intent({orderType:"LIMIT",limitPrice:80}));
+  await assert.rejects(changePaper(db,"owner","CANCEL_ORDER",other.order.id,"same-cancel"),/请求编号与虚拟操作不符/);
+  assert.equal(sqlite.prepare("SELECT status FROM paper_orders WHERE id=?").get(other.order.id).status,"NEW");
+ } finally {sqlite.close();}
+});

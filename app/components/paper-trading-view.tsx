@@ -30,6 +30,7 @@ export function PaperTradingView({ setToast, positionsOnly = false }: { setToast
   const [editing,setEditing]=useState<PaperPosition|null>(null);
   const [takePrice,setTakePrice]=useState("");
   const [stopPrice,setStopPrice]=useState("");
+  const [verifyCancelReplay, setVerifyCancelReplay] = useState(false);
   const requestRef=useRef<{fingerprint:string;id:string}|null>(null);
   function requestBody(body:Record<string,unknown>){
     const fingerprint=JSON.stringify(body);
@@ -80,12 +81,19 @@ export function PaperTradingView({ setToast, positionsOnly = false }: { setToast
   async function updatePaper(body: Record<string, unknown>, success: string) {
     setBusy(true);
     try {
-      const response = await fetch("/api/control/paper-trading", { method: "PATCH", headers: { "content-type": "application/json" }, body: requestBody(body) });
-      const payload = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "虚拟盘操作失败");
+      const encoded = requestBody(body);
+      const patch = async () => {
+        const response = await fetch("/api/control/paper-trading", {method:"PATCH", headers:{"content-type":"application/json"}, body:encoded});
+        const payload = await response.json() as {error?:string; replayed?:boolean};
+        if (!response.ok) throw new Error(payload.error || "虚拟盘操作失败");
+        return payload;
+      };
+      const verify = verifyCancelReplay && body.action === "CANCEL_ORDER";
+      const results = await Promise.all(verify ? [patch(), patch()] : [patch()]);
       requestRef.current=null;
       setEditing(null);
-      setToast(success);
+      if (verify) setVerifyCancelReplay(false);
+      setToast(results.map(result => result.replayed ? "该请求已处理" : success).join(" · "));
       await load();
     } catch (error) { setToast(error instanceof Error ? error.message : "虚拟盘操作失败"); }
     finally { setBusy(false); }
@@ -126,6 +134,6 @@ export function PaperTradingView({ setToast, positionsOnly = false }: { setToast
     <section className="panel"><h3>保护与结算明细</h3>{positions.filter(p=>accounts.find(a=>a.accountId===accountId)?.id===p.paperAccountId).map(p=><div key={p.id}>#{p.id} {p.symbol} · {p.status} · 止盈 {p.takeProfitPlanJson} · 止损 {p.stopLossPlanJson} · 退出 {p.exitReason??"—"} {p.status==="OPEN"&&!p.gridProtection&&<button onClick={()=>{setEditing(p);setTakePrice(String(JSON.parse(p.takeProfitPlanJson)[0]??""));setStopPrice(String(JSON.parse(p.stopLossPlanJson)[0]??""));}}>编辑虚拟保护 #{p.id}</button>}</div>)}{orders.filter(o=>accounts.find(a=>a.accountId===accountId)?.id===o.paperAccountId).map(o=><div key={o.id}>订单 #{o.id} · {o.symbol} · {o.exitReason??"开仓 / 加减仓"} · {o.status} · 毛盈亏 {o.realizedPnlUsdt.toFixed(6)} · 手续费 {o.feeUsdt.toFixed(6)} USDT</div>)}</section>
     <section className="panel"><div className="stats-grid">{accounts.map((account) => <article key={account.accountId}><span>{account.accountId}</span><strong>{account.balanceUsdt.toFixed(2)}</strong><small>USDT · 可用 {account.availableBalanceUsdt.toFixed(2)}</small></article>)}</div></section>
     {positionsTable}
-    <section className="panel"><div className="panel-head"><div><h3>最近虚拟订单</h3><p>可用于验证模型来源、成交和订单生命周期。</p></div></div><div className="table-shell"><table><thead><tr><th>合约</th><th>方向</th><th>类型</th><th>数量</th><th>成交价</th><th>状态</th><th>操作</th></tr></thead><tbody>{orders.map((order) => <tr key={order.id}><td>{order.symbol}</td><td>{order.direction === "LONG" ? "做多" : "做空"}</td><td>{order.orderType}</td><td>{order.quantity}</td><td>{order.averagePrice ?? "等待成交"}</td><td>{order.status}</td><td>{order.status === "NEW" ? <button type="button" className="table-action-btn" disabled={busy} onClick={() => void updatePaper({ action: "CANCEL_ORDER", id: order.id }, "虚拟限价单已撤销")}>撤单</button> : "-"}</td></tr>)}</tbody></table></div></section>
+    <section className="panel"><div className="panel-head"><div><h3>最近虚拟订单</h3><p>可用于验证模型来源、成交和订单生命周期。</p></div><label><input type="checkbox" checked={verifyCancelReplay} disabled={busy} onChange={event=>setVerifyCancelReplay(event.target.checked)} />下次撤单并发发送两次（PAPER 验证）</label></div><div className="table-shell"><table><thead><tr><th>合约</th><th>方向</th><th>类型</th><th>数量</th><th>成交价</th><th>状态</th><th>操作</th></tr></thead><tbody>{orders.map((order) => <tr key={order.id}><td>{order.symbol}</td><td>{order.direction === "LONG" ? "做多" : "做空"}</td><td>{order.orderType}</td><td>{order.quantity}</td><td>{order.averagePrice ?? "等待成交"}</td><td>{order.status}</td><td>{order.status === "NEW" ? <button type="button" className="table-action-btn" disabled={busy} onClick={() => void updatePaper({ action: "CANCEL_ORDER", id: order.id }, "虚拟限价单已撤销")}>撤单</button> : "-"}</td></tr>)}</tbody></table></div></section>
   </div>;
 }
