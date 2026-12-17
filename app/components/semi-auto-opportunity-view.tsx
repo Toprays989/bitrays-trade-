@@ -439,6 +439,7 @@ export function SemiAutoOpportunityView({
   async function confirmOrder() {
     if (!analysis?.plan || submitting) return;
     const plan = analysis.plan;
+    if ((executionEnvironment==="PAPER" && plan.accountId!==paperAccountId)||(executionEnvironment!=="PAPER"&&plan.accountId.startsWith("PAPER-"))) return setError("计划账户与执行环境不符，请重新分析");
     if (executionEnvironment === "PAPER") {
       if (!paperAccountId) return setError("请选择 PAPER 虚拟账户");
       setSubmitting(true);
@@ -879,7 +880,7 @@ export function SemiAutoOpportunityView({
               </div>
               <div className="semi-auto-confirm-row">
                 <p>
-                  收益和风险为情景估算，不是保证；点击后进入现有实盘确认页，仓位成交后仍由原仓位管理保护。
+                  收益和风险为情景估算。成交后由 DESK 管理仓位。
                 </p>
                 <button
                   type="button"
@@ -907,8 +908,8 @@ export function SemiAutoOpportunityView({
           <div className="modal manual-order-confirm-modal semi-auto-confirm-modal">
             <span className="modal-icon">!</span>
             <div className="config-title">
-              <h2>确认半自动实盘下单</h2>
-              <p>运营假设已由 NEXUS 大脑验证；确认后立即发送至 Binance</p>
+              <h2>{executionEnvironment==="PAPER"?"确认半自动 PAPER 虚拟订单":"确认半自动实盘下单"}</h2>
+              <p>{executionEnvironment==="PAPER"?`执行到虚拟账户 ${paperAccountId}`:"确认后交由 DESK 提交实盘委托"}</p>
             </div>
             <div className="manual-order-summary-table">
               <span>来源</span><b>SEMI_AUTO 半自动</b>
@@ -937,7 +938,7 @@ export function SemiAutoOpportunityView({
                 }
                 onClick={() => void confirmOrder()}
               >
-                {submitting ? "提交中…" : "确认实盘下单"}
+                {submitting ? "提交中…" : executionEnvironment==="PAPER"?"确认 PAPER 虚拟下单":"确认实盘下单"}
               </button>
             </div>
           </div>
