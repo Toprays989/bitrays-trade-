@@ -16,6 +16,7 @@ test('real DESK exit reuses one fresh position read and durably claims the ID be
     assert.equal(f.calls.filter(c=>c.path==='/fapi/v1/time').length,1);
     const t=s.lastExitExecution;assert.ok(t.phasesMs.positionVerified<=t.phasesMs.exchangeBookReady);assert.ok(t.phasesMs.openOrdersVerified<=t.phasesMs.exchangeBookReady);assert.equal(t.outcome,'ACKNOWLEDGED');assert.equal(t.verificationSource,'PREPARED');
     const phases=t.phasesMs;
+    assert.ok(phases.accessQueryReady<=phases.initialAccessRead);
     assert.ok(phases.initialAccessRead<=phases.authorizedAndPeerChecked);
     assert.ok(phases.finalAccessRead<=phases.finalAuthorization);
     assert.ok(phases.finalAuthorization<=phases.ticketWriteReady && phases.ticketWriteReady<=phases.ticketPersisted);

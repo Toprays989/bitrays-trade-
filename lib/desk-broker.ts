@@ -174,10 +174,13 @@ export async function prepareExecution(
   // ownership lookup. All three must succeed before preparing any write.
   const ownership = verifyOwner().then(() => exitTrace?.mark("ownerVerified"));
   const readBook = async () => {
-    const keys = await binance(c);
+    const [keys, clock] = await Promise.all([
+      binance(c),
+      t.close ? protectiveReadClock() : undefined,
+    ]);
     if (!t.close) await ownership;
     exitTrace?.mark("readKeysReady");
-    const readClock = t.close ? protectiveReadClock() : undefined;
+    const readClock = clock ? Promise.resolve(clock) : undefined;
     const [book, orders] = await Promise.all([
       getLiveAccountPositionSnapshots(keys, t.close ? symbol : undefined, {
         readClock, onRequestDispatch: () => exitTrace?.mark("positionReadSent"),

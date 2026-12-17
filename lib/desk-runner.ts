@@ -47,7 +47,7 @@ export async function authorize(
 
 async function readAuthorization(
   owner:string, p:Plan, iv:string|undefined, live:boolean, exit:boolean,
-  exitPlanId?:string, onRead?:()=>void,
+  exitPlanId?:string, onRead?:()=>void, onQueryReady?:()=>void,
 ) {
   // The exit needs the peer's side, allocation and outstanding order IDs,
   // not its full history. Read them with authorization in one SQLite snapshot.
@@ -56,7 +56,7 @@ async function readAuthorization(
       'state',json_object('leg',json_extract(state,'$.leg'),'ticket',json_extract(state,'$.ticket'),'protectionTicket',json_extract(state,'$.protectionTicket')))
       FROM desk_plans WHERE owner=${owner} AND account=${p.accountId} AND symbol=${p.symbol} AND active=1 AND id<>${exitPlanId} LIMIT 1)` : sql<null>`NULL`;
   const db = getDb();
-  const [row] = await db
+  const query = db
     .select({ c: exchangeCredentials, a: {accountType:tradingAccounts.accountType,executionMode:tradingAccounts.executionMode,isActive:tradingAccounts.isActive,riskLocked:tradingAccounts.riskLocked,maxLeverage:tradingAccounts.maxLeverage},
       u: {role:userAccess.role,dataScope:userAccess.dataScope,permissionsJson:userAccess.permissionsJson,isActive:userAccess.isActive,mustChangePassword:userAccess.mustChangePassword},
       serverEnabled: runtimeControls.enabled, peerJson })
@@ -79,6 +79,8 @@ async function readAuthorization(
       ),
     )
     .limit(1);
+  onQueryReady?.();
+  const [row] = await query;
   onRead?.();
   check(
     row &&
@@ -265,7 +267,7 @@ async function run(row: Row) {
         const combinedExit = ticket.close && p.venue === "BINANCE_USDM";
         const peer = combinedExit
           ? await readAuthorization(row.owner,p,row.credential_iv,true,true,row.id,
-              () => exitTrace?.mark("initialAccessRead")).then(access =>
+              () => exitTrace?.mark("initialAccessRead"), () => exitTrace?.mark("accessQueryReady")).then(access =>
                 access.peerJson ? JSON.parse(access.peerJson) as ReturnType<typeof unpack> : undefined)
           : (await Promise.all([
               authorize(row.owner,p,row.credential_iv,true,ticket.close),
