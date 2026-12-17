@@ -75,6 +75,30 @@ function hourlyContext(symbol,now,side){
   if(!up&&!down)return 'MIXED';
   return (up===(side==='LONG'))?'ALIGNED':'OPPOSED';
 }
+function marketRegime(symbol, now) {
+  const end = Math.floor(now / 900000) * 900000;
+  const history = quarterHistory.get(symbol);
+  const bars = Array.from({length:12}, (_,i) => history?.get(end-(12-i)*900000));
+  if (bars.some(b => !b || !(b.high>=Math.max(b.open,b.close) && b.low>0 && b.low<=Math.min(b.open,b.close)))) return 'UNKNOWN';
+  function movement(window) {
+    let previous = window[0].open, path = 0, ranges = 0;
+    for (const b of window) {
+      path += Math.abs(b.close-previous);
+      ranges += Math.max(b.high, previous)-Math.min(b.low, previous);
+      previous = b.close;
+    }
+    const drift = previous-window[0].open;
+    return {direction:drift>0?'UP':'DOWN', efficiency:path?Math.abs(drift)/path:0,
+      distance:ranges?Math.abs(drift)*window.length/ranges:0};
+  }
+  const whole = movement(bars), recent = movement(bars.slice(-4));
+  const sustained = whole.efficiency>=0.65 && whole.distance>=2;
+  const phase = recent.efficiency>=0.75 && recent.distance>=1.25;
+  if (phase && (!sustained || recent.direction!==whole.direction)) return 'PHASE_'+recent.direction;
+  if (sustained) return 'TREND_'+whole.direction;
+  if (whole.efficiency>=0.2 && whole.distance>=1) return 'RANGE_'+whole.direction;
+  return 'RANGE';
+}
 let lastAt;
 let gapMs=0;
 for await(const r of records){
@@ -128,7 +152,7 @@ for await(const r of records){
  if(a===books[1]){
    limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice,box,id);
  }
- a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,hourlyContext:hourlyContext(sym,r.at,sig.direction),btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
+ a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,regime:marketRegime(sym,r.at),btcRegime:marketRegime('BTCUSDT',r.at),hourlyContext:hourlyContext(sym,r.at,sig.direction),btcHourlyContext:hourlyContext('BTCUSDT',r.at,sig.direction),btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }
 function directionalResults(fills) {
@@ -148,12 +172,16 @@ function forwardResults(fills){
     closedNet:closed.reduce((total,f)=>total+f.roundNet,0)};
 }
 const report=allBooks.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
-const hourly={};
-for(const label of ['ALIGNED','OPPOSED','MIXED','UNKNOWN']){
-  const ids=new Set(a.fills.filter(f=>f.open && f.hourlyContext===label).map(f=>f.signal));
-  hourly[label]=directionalResults(a.fills.filter(f=>ids.has(f.signal)));
-}
-return {hourly,bySide:directionalResults(a.fills),forward:forwardResults(a.fills),mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
+const contextGroups = (field,labels=['ALIGNED','OPPOSED','MIXED','UNKNOWN']) => {
+  const groups = {};
+  for (const label of labels) {
+    const ids = new Set(a.fills.filter(f => f.open && f[field] === label).map(f => f.signal));
+    groups[label] = directionalResults(a.fills.filter(f => ids.has(f.signal)));
+  }
+  return groups;
+};
+const regimes=['TREND_UP','TREND_DOWN','PHASE_UP','PHASE_DOWN','RANGE_UP','RANGE_DOWN','RANGE','UNKNOWN'];
+return {regime:contextGroups('regime',regimes),btcRegime:contextGroups('btcRegime',regimes),hourly:contextGroups('hourlyContext'),btcHourly:contextGroups('btcHourlyContext'),bySide:directionalResults(a.fills),forward:forwardResults(a.fills),mode:a.mode,variant:a.variant??a.mode,eligibleSignals:a.eligible.size,missedEligible:[...a.eligible].filter(id=>!a.seen.has(id)).length,maxDrawdownPercent:a.maxDrawdown*100,netLiqReturnPercent:(ac.equity-b.equity-closeCost)/b.equity*100,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
 function compareEntries(side, since) {
   const variants = ['TREND_SCALE_OUT','BOX_MARKET_50','HARD_STOP_075','BOX_MARKET_50_STOP_075'];
   const runs = variants.map(name => {
