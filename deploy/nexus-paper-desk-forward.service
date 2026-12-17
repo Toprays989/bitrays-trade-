@@ -1,0 +1,7 @@
+[Unit]
+Description=Compare three PAPER exits on matched strategy 9 fills
+After=docker.service
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/usr/bin/python3 /opt/nexus-paper-paired/scripts/paper-desk-forward.py
