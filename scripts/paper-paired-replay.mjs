@@ -1,5 +1,7 @@
 import {PaperLimitStudy} from "./paper-limit-study.mjs";
+import {LongBreakStudy} from "./paper-long-break-study.mjs";
 const limitStudy=new PaperLimitStudy();
+const longBreakStudy=new LongBreakStudy();
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {quickTrendSignal,quickExitPolicy,quickExitReason} from '../lib/quick-three-minute.ts';
@@ -45,6 +47,7 @@ for await(const r of records){
  if(lastAt&&r.at-lastAt>10000)gapMs+=r.at-lastAt;lastAt=r.at;if(r.ks){candles.clear();for(const [s,k] of Object.entries(r.ks))candles.set(s,k);}
  limitStudy.observe(r.at,r.quotes);
  const fresh=new Map();for(const [sym,price,t] of r.rows){if(r.at-t>5000||t>r.at+2000||!(price>0))continue;fresh.set(sym,{price,t});marks.set(sym,{price,t});}
+ longBreakStudy.observe(r.at,fresh);
  for(const a of books){
  for(const [key,o] of a.openOrders){const m=fresh.get(o.sym);if(!m||m.t<=o.dispatchAt)continue;
  const side=o.open?o.side:opposite(o.side),price=m.price*(side==='LONG'?1+slip:1-slip),pos=a.positions.get(key);
@@ -62,6 +65,7 @@ for await(const r of records){
  if((a.peak-ac.equity)/a.peak*100>=b.daily_loss_limit_percent)reason='DRAWDOWN';
  else if(a.mode==='FULL_NET'){reason=quickExitReason({direction:x.side,entryPrice:x.entry,price:m.price,quantity:q,openedAt:x.openedAt,policy,costs,now:r.at});if(!reason&&x.sign*(m.price-hard)<=0)reason='STOP';}
  else {const action=trendExitDecision({direction:x.side,entryPrice:x.entry,price:m.price,quantity:q,originalQuantity:x.original,structurePrice:x.structure,hardStopPrice:hard,openedAt:x.openedAt,now:r.at,settings,costs,step:rule.quantityStep,minimum:rule.minOrderQty,minNotional:rule.minNotionalUsdt},x.state);if(action){reason=action.kind;q=action.quantity;}}
+ if(reason==="STRUCTURE_INVALID" && a.mode==="TREND_SCALE_OUT" && x.side==="LONG")longBreakStudy.start(x.signal,x.sym,x.structure,hard,m.price,m.t);
  if(reason==="TREND_TP" && a.mode==="TREND_SCALE_OUT")limitStudy.start("firstProfit",x.sym,x.side==="SHORT",q,r.at);
  if(reason)a.openOrders.set(key,{open:false,sym:x.sym,side:x.side,q,trigger:m.price,quoteAt:m.t,triggerAt:r.at,dispatchAt:r.at,reason,signal:x.signal});
  }
@@ -83,7 +87,7 @@ for await(const r of records){
 }
 const report=books.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
 return {mode:a.mode,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
-fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,limitStudy:Object.fromEntries(limitStudy.groups),books:report},null,2));
+fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,limitStudy:Object.fromEntries(limitStudy.groups),books:report},null,2));
 console.log(JSON.stringify(report.map(({fills,worst,...x})=>x)));
 
 fs.renameSync(output+'.tmp',output);
