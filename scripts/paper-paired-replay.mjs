@@ -84,14 +84,14 @@ for await(const r of records){
  if(a.mode==="TREND_SCALE_OUT"){
    const bars=(candles.get(sym)??[]).filter(c=>c.closed!==false && c.openTime<=sig.candleAt && c.openTime>=sig.candleAt-1800000);
    const box=bars.length===3?{low:Math.min(...bars.map(c=>c.low)),high:Math.max(...bars.map(c=>c.high))}:undefined;
-   limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice,box);
+   limitStudy.start("entry",sym,sig.direction==="LONG",q,r.at,sig.structurePrice,box,id);
  }
  a.seen.add(id);a.openOrders.set(key,{open:true,sym,side:sig.direction,sign:sig.direction==='LONG'?1:-1,q,reserve,quoteAt:m.t,dispatchAt:r.at,signal:id,btcAlignment:btcSignal?(sig.direction===btcSignal.direction?"ALIGNED":"OPPOSED"):"UNKNOWN",structure:sig.structurePrice});
  }}
 }
 const report=books.map(a=>{const ac=account(a);assert(Math.abs((a.cash-b.equity)-(a.gross-a.fees))<1e-8);const exits=a.fills.filter(x=>!x.open);const closeCost=[...a.positions.values()].reduce((v,x)=>v+x.left*marks.get(x.sym).price*(slip+rate/1e4),0);
 return {mode:a.mode,signals:signals.size,entries:a.fills.length-exits.length,closed:exits.filter(x=>x.roundNet!==null).length,partials:exits.filter(x=>x.reason==='TREND_TP').length,remaining:a.positions.size,missedBudget:[...a.denied].filter(x=>!a.seen.has(x)).length,fees:a.fees,maxMargin:a.maxMargin,margin:ac.margin,netLiq:ac.equity-b.equity-closeCost,cashChange:a.cash-b.equity,closedNet:exits.reduce((sum,x)=>sum+(x.roundNet??0),0),grossRealized:a.gross,peakMargin:a.maxMargin,openNotional:ac.gross,pending:a.openOrders.size,worst:exits.filter(x=>x.roundNet!==null).sort((a,b)=>a.roundNet-b.roundNet).slice(0,3),fills:a.fills};});
-fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,limitStudy:Object.fromEntries(limitStudy.groups),books:report},null,2));
+fs.writeFileSync(output+'.tmp',JSON.stringify({start:header.start,end:lastAt,gapMs,longBreakStudy:longBreakStudy.results,boxMatchedExitNet:limitStudy.boxSettlement(books[1].fills,rate),limitStudy:Object.fromEntries(limitStudy.groups),books:report},null,2));
 console.log(JSON.stringify(report.map(({fills,worst,...x})=>x)));
 
 fs.renameSync(output+'.tmp',output);

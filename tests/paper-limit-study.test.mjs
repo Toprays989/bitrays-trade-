@@ -26,3 +26,16 @@ test("45-minute box candidates preserve the original long and short structure bo
  s.start("entry","X",false,1,1000,109,{low:90,high:110});
  assert.ok(s.pending.some(o=>o.limit===105 && !o.buy));
 });
+
+test("box matched-exit net includes both fees and excludes an unfinished reference cycle",()=>{
+ const s=new PaperLimitStudy();
+ s.observe(1000,[["X",1,1000,100,5,101,5]]);
+ s.start("entry","X",true,2,1000,91,{low:90,high:110},"signal");
+ s.observe(2000,[["X",2,2000,94,5,94.5,5]]);
+ const closes=[{signal:"signal",dispatchAt:3000,fill:100,q:1,roundNet:null}];
+ assert.deepEqual(s.boxSettlement(closes,5),{});
+ closes.push({signal:"signal",dispatchAt:4000,fill:102,q:1,roundNet:1});
+ const result=s.boxSettlement(closes,5).entry_box45m_25;
+ assert.equal(result.cycles,1);assert.equal(result.gross,12);
+ assert.equal(result.net,12-(95+101)*2*.0005);
+});
