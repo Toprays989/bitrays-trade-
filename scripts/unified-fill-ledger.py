@@ -37,6 +37,22 @@ def unique(rows, fields):
     return list(seen.values())
 
 
+def paired_hedge_owner(fee, peers, active, inventory):
+    # Both legs share the same mark and funding rate at one settlement.
+    if (fee['venue'] != 'BINANCE_USDM' or len(peers) != 2 or len(active) != 2
+            or {r.get('positionSide') for r in active} != {'LONG', 'SHORT'}):
+        return None
+    other = next(row for row in peers if row['id'] != fee['id'])
+    amount, opposite = D(fee['amount']), D(other['amount'])
+    if amount * opposite >= 0:
+        return None
+    matches = []
+    for owner, peer in (active, active[::-1]):
+        if abs(amount) * inventory[peer['cycle']] == abs(opposite) * inventory[owner['cycle']]:
+            matches.append(owner)
+    return matches[0] if len(matches) == 1 else None
+
+
 def reconcile(db, data):
     db.executescript("""
       CREATE TABLE fills(venue, account, symbol, fill_id TEXT, order_id TEXT, time INTEGER,
@@ -97,6 +113,9 @@ def reconcile(db, data):
             bad.add(r['cycle'])
     allocations=collections.defaultdict(Decimal)
     funding_rows = unique(data['funding'], ('venue','account','symbol','id'))
+    funding_at = collections.defaultdict(list)
+    for row in funding_rows:
+        funding_at[scope(row)+(row['time'],row['asset'])].append(row)
     for f in funding_rows:
         matched=by_fill.get(scope(f)+(f.get('fill'),))
         basis='execution' if matched else None
@@ -117,6 +136,10 @@ def reconcile(db, data):
                 matched=active[0]
                 basis='sole_position'
             elif active:
+                if not unknown and not any(q != 0 and (q < 0 or c in bad) for c,q in inventory.items()):
+                    matched = paired_hedge_owner(f, funding_at[scope(f)+(f['time'],f['asset'])], active, inventory)
+                    if matched:
+                        basis = 'paired_hedge_quantity'
                 # Historical JS settlements rounded some 64-bit IDs. Only use
                 # aliases constrained to active cycles and unique wire receipts.
                 candidates=[]
@@ -126,7 +149,7 @@ def reconcile(db, data):
                     c=next((x for x in data['cycles'] if x['cycle']==r['cycle']),None)
                     if c and any(float(k)==alias for k in c['claims']) and len(peers)==1 and not unknown:
                         candidates.append(r)
-                if len(candidates)==1:
+                if not matched and len(candidates)==1:
                     matched=candidates[0]
                     basis='unique_claim_and_position'
         cycle,source=(matched['cycle'],matched['source']) if matched else (None,'UNATTRIBUTED')

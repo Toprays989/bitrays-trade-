@@ -87,6 +87,9 @@ def sync(directory, month, now):
     os.replace(staging,directory/(month+'.sqlite'))
     save(snapshot,joined)
     save(directory/(month+'.report.json'),report)
+    blocked=directory/(month+'.blocked.json')
+    if blocked.exists():
+        blocked.unlink()
     statefile.unlink()
     subprocess.run(['docker','exec','nexus-quant-contract-trader','rm','-rf','--',cache],check=True)
     print(json.dumps(report))

@@ -13,6 +13,24 @@ spec.loader.exec_module(ledger)
 
 
 class LedgerTest(unittest.TestCase):
+    def test_simultaneous_hedge_funding_keeps_exact_receipt_ids(self):
+        base = dict(venue='BINANCE_USDM', account='bys04', symbol='HYPEUSDT', asset='USDT')
+        refs, fills = [], []
+        for side, qty in [('LONG','0.16'), ('SHORT','0.08')]:
+            refs.append(dict(base, cycle=side, positionSide=side, order=side, client=side,
+                             source='STRATEGY_9', qty=qty, time=1, close=False))
+            fills.append(dict(base, id=side, order=side, time=1, qty=qty, price='66', gross='0', fee='0', feeAsset='USDT'))
+        fees = [dict(base,id='1859142915234284321',amount='-0.00052712',time=2),
+                dict(base,id='1859142915234284322',amount='0.00026356',time=2)]
+        data = dict(start=0,end=3,refs=refs,fills=fills,funding=fees*2,cycles=[],gaps=[])
+        with sqlite3.connect(':memory:') as db:
+            self.assertEqual(ledger.reconcile(db,data)['exceptions'],{})
+            self.assertEqual(db.execute('select transaction_id,cycle from funding order by transaction_id').fetchall(),
+                             [(fees[0]['id'],'LONG'),(fees[1]['id'],'SHORT')])
+        fills[1]['qty'] = refs[1]['qty'] = '0.16'
+        with sqlite3.connect(':memory:') as db:
+            self.assertEqual(ledger.reconcile(db,data)['exceptions'],{'unattributed_funding':2})
+
     def test_two_paper_strategies_keep_exit_ownership_and_fees(self):
         run = subprocess.run(
             ['node', '--experimental-strip-types', 'tests/helpers/two-paper-strategies.mjs'],

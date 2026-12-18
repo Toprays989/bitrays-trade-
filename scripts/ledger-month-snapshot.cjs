@@ -28,7 +28,7 @@ for(const r of plans){
   const h=s.history.filter(x=>x.size>0&&x.time<=end);
   if(!h.some(x=>x.time>=start&&x.time<=end))continue;
   const source=c.strategy?'STRATEGY_'+c.strategy.id:(c.confirmedOrder?.source??c.mode);
-  for(const x of h)refs.push({venue:c.venue,account:r.account,symbol:r.symbol,cycle:r.id,source,order:x.exchangeId,client:x.id,qty:x.size,time:x.time,close:x.close,manualExit:x.manualExit,actor:!x.close?null:x.exitActor??(x.purpose==='手动平仓'?'MANUAL':!x.purpose||x.purpose==='风险保护退出'?'UNKNOWN':'DESK'),reason:x.purpose});
+  for(const x of h)refs.push({venue:c.venue,account:r.account,symbol:r.symbol,cycle:r.id,source,positionSide:c.side,order:x.exchangeId,client:x.id,qty:x.size,time:x.time,close:x.close,manualExit:x.manualExit,actor:!x.close?null:x.exitActor??(x.purpose==='手动平仓'?'MANUAL':!x.purpose||x.purpose==='风险保护退出'?'UNKNOWN':'DESK'),reason:x.purpose});
   if(v && r.status==='SYNCED' && v.priced && !s.leg && !s.ticket && !s.protectionTicket && v.lastFillAt>=start && v.lastFillAt<=end)cycles.push({cycle:r.id,gross:v.grossUsdt,fees:v.feesUsdt,funding:v.fundingUsdt,net:v.netUsdt,claims:v.fundingIds,tradeCount:v.tradeCount});
 }
 const legacy=all(`select p.id pid,e.*,a.id analysis,g.id grid from live_positions p join live_order_events e on e.id=p.source_event_id left join semi_auto_analyses a on a.live_order_event_id=e.id left join manual_entry_grid_levels g on g.last_order_event_id=e.id where e.test_only=0`);
