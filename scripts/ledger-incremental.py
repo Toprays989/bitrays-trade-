@@ -77,6 +77,9 @@ def sync(directory, month, now):
     if delta['gaps']:
         raise ValueError(delta['gaps'])
     joined=merge(previous,delta)
+    review=directory/(month+'.reviewed.json')
+    if review.exists():
+        joined['reviewed']=json.loads(review.read_text())
     # Validate in a private staging database before publishing or advancing.
     staging=directory/(month+'.staging.sqlite')
     report=ledger['build'](joined,staging)

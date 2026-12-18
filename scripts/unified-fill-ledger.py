@@ -64,8 +64,15 @@ def reconcile(db, data):
       CREATE TABLE exceptions(kind,reference);
       CREATE TABLE cycle_check(cycle PRIMARY KEY, gross TEXT, fees TEXT, funding TEXT, net TEXT, matched INTEGER);
     """)
-    refs = data['refs']
+    refs = list(data['refs'])
     scope = lambda x: (x['venue'], x['account'], x['symbol'])
+    reviewed=data.get('reviewed',{})
+    existing_orders={scope(r)+(r.get('order'),) for r in refs}
+    existing_clients={scope(r)+(r['client'],) for r in refs if r.get('client')}
+    for r in reviewed.get('refs',[]):
+        if scope(r)+(r['order'],) not in existing_orders and scope(r)+(r['client'],) not in existing_clients:
+            refs.append(r)
+    anchors={scope(row)+(row['id'],):row for row in reviewed.get('funding',[])}
     orders = collections.defaultdict(list)
     clients = collections.defaultdict(list)
     for r in refs:
@@ -119,6 +126,11 @@ def reconcile(db, data):
     for f in funding_rows:
         matched=by_fill.get(scope(f)+(f.get('fill'),))
         basis='execution' if matched else None
+        anchor=anchors.get(scope(f)+(f['id'],))
+        if not matched and anchor and not f.get('fill') and anchor['time']==f['time'] and D(anchor['amount'])==D(f['amount']) and anchor['asset']==f['asset']:
+            ref=by_fill.get(scope(f)+(anchor['anchorFill'],))
+            if ref and ref['cycle'] not in bad and not ref['close'] and anchor['opened']<=f['time']<anchor['closed']:
+                matched,basis=ref,'verified_position_interval'
         if not matched:
             inventory=collections.defaultdict(Decimal)
             latest={}
