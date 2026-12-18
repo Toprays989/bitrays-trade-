@@ -7,6 +7,19 @@ export type PaperPosition = {
 export function paperCheck(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
+export function checkPaperOrderProtection(body: Record<string, unknown>) {
+  const source = body.sourceBusiness;
+  const sourcesByEntry = new Map([
+    ["MANUAL_BOARD", "MANUAL_ORDER"], ["MANUAL_LEGACY", "MANUAL_ORDER"],
+    ["SEMI_AUTO", "SEMI_AUTO"], ["MANUAL_GRID", "GRID"],
+  ]);
+  const expected = sourcesByEntry.get(String(body.entryPoint));
+  paperCheck(!expected || expected === source, "PAPER 下单入口和业务来源不一致");
+  paperCheck(["PAPER_TRADING", "MANUAL_ORDER", "SEMI_AUTO", "GRID"].includes(String(source)), "PAPER 下单缺少有效业务来源");
+  if (source !== "PAPER_TRADING") {
+    paperCheck(body.deskRisk && typeof body.deskRisk === "object" && !Array.isArray(body.deskRisk), "PAPER 下单缺少 DESK 保护参数");
+  }
+}
 export function paperLevels(value: unknown): number[] {
   if (value === undefined) return [];
   paperCheck(Array.isArray(value) && value.length <= 20 && value.every(x => typeof x === "number" && Number.isFinite(x) && x > 0), "止盈止损须为有效的绝对价格数组");

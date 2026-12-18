@@ -8,7 +8,7 @@ import { and,desc,eq,inArray } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { paperAccounts,paperOrders,paperPositions,paperFills } from "../../../../db/schema";
 import { executePaper,closePaper,changePaper } from "../../../../lib/paper-ledger";
-import { paperCheck,paperLevels,type PaperDirection } from "../../../../lib/paper-execution-model";
+import { checkPaperOrderProtection,paperCheck,paperLevels,type PaperDirection } from "../../../../lib/paper-execution-model";
 import { paperMark,runPaperEngine } from "../../../../lib/paper-runtime";
 import { isResponse,requirePermission } from "../shared";
 export const dynamic="force-dynamic";
@@ -56,6 +56,7 @@ export async function POST(request:Request){
       return Response.json({environment:"PAPER",account},{status:201});
     }
     paperCheck(body.action==="PLACE_ORDER","虚拟盘操作无效");
+    checkPaperOrderProtection(body);
     const heartbeat=await env.DB.prepare("SELECT seen,errors FROM paper_runner_heartbeat WHERE id=1").first<{seen:number;errors:number}>();
     paperCheck(heartbeat&&Date.now()-heartbeat.seen<20000&&heartbeat.errors===0,"后台虚拟保护未就绪，禁止新建虚拟订单");
     const symbol=String(body.symbol??"").trim().toUpperCase(),direction=body.direction as PaperDirection;

@@ -6,6 +6,19 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { executePaper,closePaper,changePaper } from "../lib/paper-ledger.ts";
 import { runPaperCycle } from "../lib/paper-engine.ts";
+import { checkPaperOrderProtection } from "../lib/paper-execution-model.ts";
+
+test("PAPER confirmed entries require DESK protection before order admission", () => {
+  for (const [entryPoint, sourceBusiness] of [["MANUAL_BOARD","MANUAL_ORDER"],["MANUAL_LEGACY","MANUAL_ORDER"],["SEMI_AUTO","SEMI_AUTO"],["MANUAL_GRID","GRID"]]) {
+    for (const deskRisk of [undefined, null, false, []]) {
+      assert.throws(() => checkPaperOrderProtection({entryPoint, sourceBusiness, deskRisk}), /DESK/);
+      assert.throws(() => checkPaperOrderProtection({sourceBusiness, deskRisk}), /DESK/);
+    }
+    assert.throws(() => checkPaperOrderProtection({entryPoint, sourceBusiness:"PAPER_TRADING"}), /不一致/);
+  }
+  assert.throws(() => checkPaperOrderProtection({}), /来源/);
+  checkPaperOrderProtection({sourceBusiness:"PAPER_TRADING"});
+});
 
 function fixture(){
  const sqlite=new DatabaseSync(":memory:");

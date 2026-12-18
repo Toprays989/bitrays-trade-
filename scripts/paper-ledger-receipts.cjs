@@ -1,12 +1,16 @@
 module.exports=function paperLedgerReceipts(db,start,end){
 const fills=[],refs=[];
 const paperRefs=new Map();
-const paper= db.prepare(`SELECT f.*,a.account_id,o.position_id,o.source_business,o.exit_reason,o.client_order_id,
+const paper= db.prepare(`WITH orders AS (
+ SELECT o.*,CASE WHEN o.source_business='STRATEGY' AND o.strategy_id>0
+ THEN 'STRATEGY_' || o.strategy_id ELSE o.source_business END ledger_source FROM paper_orders o
+)
+ SELECT f.*,a.account_id,o.position_id,o.ledger_source AS source_business,o.exit_reason,o.client_order_id,
  CASE WHEN e.event_id IS NOT NULL THEN e.gross_pnl_usdt WHEN f.quantity=o.filled_quantity AND (SELECT count(*) FROM paper_fills one WHERE one.paper_order_id=o.id)=1 THEN o.realized_pnl_usdt END gross_pnl_usdt,e.request_key,
- (SELECT group_concat(DISTINCT ent.source_business) FROM paper_orders ent
+ (SELECT group_concat(DISTINCT ent.ledger_source) FROM orders ent
  WHERE ent.position_id=o.position_id AND ent.exit_reason IS NULL AND ent.filled_quantity>0) opening_sources
  FROM paper_fills f JOIN paper_accounts a ON a.id=f.paper_account_id
- JOIN paper_orders o ON o.id=f.paper_order_id
+ JOIN orders o ON o.id=f.paper_order_id
  LEFT JOIN paper_execution_events e ON e.event_id=f.execution_event_id
  WHERE f.created_at BETWEEN ? AND ?`).all(start,end);
 for(const f of paper){
