@@ -1,0 +1,6 @@
+[Unit]
+Description=Check live risk and liquidation polling progress
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nexus-runner-stall-check

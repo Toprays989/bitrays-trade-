@@ -1,0 +1,7 @@
+[Unit]
+Description=Check trading runner progress every minute
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+[Install]
+WantedBy=timers.target
