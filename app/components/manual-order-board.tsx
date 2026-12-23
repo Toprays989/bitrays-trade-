@@ -390,6 +390,8 @@ function BinanceManualBoard({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState<number | null>(null);
   const [paperAccounts, setPaperAccounts] = useState<Array<{ id: number; accountId: string; name: string; availableBalanceUsdt: number; status: string }>>([]);
+  const [paperPositions, setPaperPositions] = useState<Array<{ paperAccountId: number; status: string }>>([]);
+  const [paperRefresh, setPaperRefresh] = useState(0);
   const [paperAccountId, setPaperAccountId] = useState("");
   const [settingsIndex, setSettingsIndex] = useState<number | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<WindowConfig | null>(null);
@@ -406,6 +408,9 @@ function BinanceManualBoard({
     () => eligibleAccounts.find((account) => account.accountId === selectedAccountId) ?? null,
     [eligibleAccounts, selectedAccountId],
   );
+  const paperAccount = paperAccounts.find(account => account.accountId === paperAccountId);
+  const availableMargin = executionEnvironment === "PAPER" ? paperAccount?.availableBalanceUsdt : selectedAccount?.stats.availableMargin;
+  const openPositions = executionEnvironment === "PAPER" ? paperPositions.filter(position => position.paperAccountId === paperAccount?.id && position.status === "OPEN").length : selectedAccount?.stats.openPositions;
   const credential = useMemo(
     () => exchangeCredentials.find((item) => item.accountId === selectedAccountId) ?? null,
     [exchangeCredentials, selectedAccountId],
@@ -422,11 +427,12 @@ function BinanceManualBoard({
       .then((response) => response.json())
       .then((payload) => {
         const accounts = Array.isArray(payload.accounts) ? payload.accounts.filter((item: { status?: string }) => item.status === "ACTIVE") : [];
+        setPaperPositions(payload.positions ?? []);
         setPaperAccounts(accounts);
         setPaperAccountId((current) => current || accounts[0]?.accountId || "");
       })
       .catch(() => setToast("虚拟盘账户加载失败"));
-  }, [executionEnvironment, setToast]);
+  }, [executionEnvironment, paperRefresh, setToast]);
 
   useEffect(() => {
     const saved = loadStoredConfigs(storageKey);
@@ -650,6 +656,7 @@ function BinanceManualBoard({
         });
         const result = await readJsonResponse(response) as { error?: string; order?: { clientOrderId?: string } };
         if (!response.ok) throw new Error(result.error ?? "虚拟订单提交失败");
+        setPaperRefresh(value => value + 1);
         pendingRequests.current.delete(intentKey);
         setToast(`${symbol} ${action} PAPER ${config.gridEnabled?"网格已挂起":"虚拟单已成交"}${result.order?.clientOrderId ? `：${result.order.clientOrderId}` : ""}`);
         return;
@@ -753,12 +760,12 @@ function BinanceManualBoard({
           {[2, 3].map((count) => <button key={count} type="button" className={columns === count ? "is-active" : ""} onClick={() => setColumns(count as 2 | 3)}>{count}列</button>)}
         </div>
         <div className="manual-board-account-summary">
-          <span>可用保证金 <b>{selectedAccount ? `${selectedAccount.stats.availableMargin.toFixed(2)} USDT` : "—"}</b></span>
-          <span>开放仓位 <b>{selectedAccount?.stats.openPositions ?? 0}</b></span>
+          <span>可用保证金 <b>{availableMargin != null ? `${availableMargin.toFixed(2)} USDT` : "—"}</b></span>
+          <span>开放仓位 <b>{openPositions ?? 0}</b></span>
           <span className={boardBlocker ? "is-blocked" : "is-ready"}>{boardBlocker ? `未就绪：${boardBlocker}` : `${executionEnvironment} 账户可提交`}</span>
         </div>
         <div className="manual-board-toolbar-actions">
-          <button type="button" className="secondary-btn" onClick={() => void refreshBoard()} disabled={loading}>{loading ? "刷新中…" : "↻ 刷新行情"}</button>
+          <button type="button" className="secondary-btn" onClick={() => { if (executionEnvironment === "PAPER") setPaperRefresh(value => value + 1); void refreshBoard(); }} disabled={loading}>{loading ? "刷新中…" : "↻ 刷新行情"}</button>
           <button type="button" className="secondary-btn" onClick={() => void toggleFullScreen()}>{fullScreen ? "退出全屏" : "⛶ 全屏"}</button>
         </div>
       </section>

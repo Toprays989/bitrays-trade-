@@ -15,13 +15,24 @@ class FakeSocket extends EventTarget{
 }
 globalThis.WebSocket=FakeSocket;
 process.env.PORT='0';
-const original=http.createServer;let ready;
+const intervals = [];
+const nativeInterval = globalThis.setInterval;
+globalThis.setInterval = (...args) => {
+  const timer = nativeInterval(...args);
+  intervals.push(timer);
+  return timer;
+};
+const original=http.createServer;let ready, listener;
 const portPromise=new Promise(resolve=>{ready=resolve;});
-http.createServer=(...args)=>{const server=original(...args);server.once('listening',()=>ready(server.address().port));return server;};
+http.createServer=(...args)=>{const server=original(...args);listener=server;server.once('listening',()=>ready(server.address().port));return server;};
 await import('../../deploy/binance-proxy.mjs');
 const port=await portPromise,endpoint=`http://127.0.0.1:${port}/market/strategy-klines?symbols=AAAUSDT`;
 await nativeFetch(endpoint);await new Promise(resolve=>setTimeout(resolve,2200));
 const data=await(await nativeFetch(endpoint)).json();
 for(let i=0;i<4;i++)await nativeFetch(endpoint);
 console.log('QUICK_PROXY_PROBE='+JSON.stringify({ready:data.rows[0].ready,closed:data.rows[0].candles.filter(c=>c.closed).length,requests}));
-process.exit(0);
+for (const interval of intervals) clearInterval(interval);
+await new Promise(resolve => {
+  listener.close(resolve);
+  listener.closeAllConnections();
+});
