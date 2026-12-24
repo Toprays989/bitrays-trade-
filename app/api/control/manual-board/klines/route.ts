@@ -23,17 +23,21 @@ export async function GET(request: Request) {
   const user = await requirePermission(request, "trade:manual:create");
   if (isResponse(user)) return user;
 
-  const symbols = requestedSymbols(request);
-  if (!symbols.length)
-    return Response.json({ source: "BINANCE_LIVE", updatedAt: new Date().toISOString(), rows: [] });
-
-  const rows = await Promise.all(symbols.map(async (symbol) => {
+  const charts = new URL(request.url).searchParams.get("charts");
+  const requests = charts === null
+    ? requestedSymbols(request).map(symbol => ({ symbol, interval: "1m", limit: 1440 }))
+    : [...new Set(charts.split(","))].slice(0, 6).flatMap(value => {
+        const [symbol, interval] = value.split(":");
+        return SYMBOL_RE.test(symbol) && ["1m", "5m", "15m", "1h"].includes(interval)
+          ? [{ symbol, interval, limit: 240 }] : [];
+      });
+  const rows = await Promise.all(requests.map(async ({ symbol, interval, limit }) => {
     try {
-      const candles = await getBinanceLiveKlines(symbol, "1m", 1440, { includeCurrent: true });
-      return { symbol, candles, error: null as string | null };
+      const candles = await getBinanceLiveKlines(symbol, interval, limit, { includeCurrent: true });
+      return { symbol, interval, candles, error: null as string | null };
     } catch (error) {
       return {
-        symbol,
+        symbol, interval,
         candles: [],
         error: error instanceof BinanceLiveError ? error.message : "行情暂时不可用",
       };

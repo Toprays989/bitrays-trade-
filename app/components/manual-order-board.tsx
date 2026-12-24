@@ -201,8 +201,8 @@ function MiniCandleChart({
   interval: ChartInterval;
   markPrice: number;
 }) {
-  const [pan, setPan] = useState(0);
-  const [dragX, setDragX] = useState<number | null>(null);
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const drag = useRef<{ x: number; time: number; id: number } | null>(null);
   // Repaint the latest candle from the 2-second mark-price snapshot. This
   // keeps the current candle visually live without issuing extra kline calls.
   const liveCandles = candles.length && Number.isFinite(markPrice) && markPrice > 0
@@ -218,17 +218,12 @@ function MiniCandleChart({
     : candles;
   const points = aggregateCandles(liveCandles, interval);
   const visibleCount = interval === "1m" ? 60 : interval === "5m" ? 48 : interval === "15m" ? 36 : 24;
-  const maxPan = Math.max(0, points.length - visibleCount);
-  const safePan = Math.min(pan, maxPan);
-  const end = Math.max(visibleCount, points.length - safePan);
+  const endAt = (time: number) => {
+    const next = points.findIndex(point => point.openTime > time);
+    return Math.min(points.length, Math.max(visibleCount, next < 0 ? points.length : next));
+  };
+  const end = anchor === null ? points.length : endAt(anchor);
   const visible = points.slice(Math.max(0, end - visibleCount), end);
-  const firstOpenTime = candles[0]?.openTime;
-  const lastOpenTime = candles.at(-1)?.openTime;
-
-  useEffect(() => {
-    setPan(0);
-    setDragX(null);
-  }, [interval, candles.length, firstOpenTime, lastOpenTime]);
 
   if (!visible.length) return null;
 
@@ -247,7 +242,7 @@ function MiniCandleChart({
   const plotTop = Math.max(62, Math.round(height * 0.2));
   const plotBottom = height - 44;
   const values = visible.flatMap((item) => [item.low, item.high]);
-  if (Number.isFinite(markPrice) && markPrice > 0) values.push(markPrice);
+  if (anchor === null && Number.isFinite(markPrice) && markPrice > 0) values.push(markPrice);
   const low = Math.min(...values);
   const high = Math.max(...values);
   const range = Math.max(high - low, high * 0.0001, 1e-9);
@@ -272,32 +267,35 @@ function MiniCandleChart({
   const markIsUp = markPrice >= markAnchor;
 
   function handlePointerDown(event: React.PointerEvent<SVGSVGElement>) {
+    if (!event.isPrimary || event.button !== 0 || points.length <= visibleCount) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    setDragX(event.clientX);
+    drag.current = { x: event.clientX, time: visible[visible.length - 1].openTime, id: event.pointerId };
   }
   function handlePointerMove(event: React.PointerEvent<SVGSVGElement>) {
-    if (dragX === null || !maxPan) return;
-    const pixelsPerCandle = (plotRight - plotLeft) / Math.max(visible.length - 1, 1);
-    const delta = Math.round((dragX - event.clientX) / Math.max(pixelsPerCandle, 1));
-    if (delta !== 0) {
-      setPan((current) => Math.max(0, Math.min(maxPan, current + delta)));
-      setDragX(event.clientX);
-    }
+    const start = drag.current;
+    const scale = event.currentTarget.getScreenCTM()?.a;
+    if (!start || start.id !== event.pointerId || !scale) return;
+    const spacing = scale * (plotRight - plotLeft) / Math.max(visible.length - 1, 1);
+    const steps = Math.round((event.clientX - start.x) / spacing);
+    const next = Math.max(visibleCount, Math.min(points.length, endAt(start.time) - steps));
+    setAnchor(next >= points.length ? null : points[next - 1].openTime);
   }
-  function stopDragging() {
-    setDragX(null);
+  function stopDragging(event: React.PointerEvent<SVGSVGElement>) {
+    if (drag.current?.id === event.pointerId) drag.current = null;
   }
 
   return (
     <div className="manual-board-chart-scroll">
+      {anchor !== null && <button type="button" className="manual-board-chart-latest" onClick={() => setAnchor(null)}>回到最新</button>}
       <svg
-        className={`manual-board-chart${dragX === null ? "" : " is-dragging"}`}
+        className="manual-board-chart"
         viewBox={`0 0 ${width} ${height}`}
         role="img"
         aria-label="实时标记价格K线"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={stopDragging}
+        onLostPointerCapture={stopDragging}
         onPointerCancel={stopDragging}
       >
         {tickValues.map((value, index) => (
@@ -318,7 +316,7 @@ function MiniCandleChart({
             </g>
           );
         })}
-        {Number.isFinite(markPrice) && markPrice > 0 && markPrice >= paddedLow && markPrice <= paddedHigh && (
+        {anchor === null && Number.isFinite(markPrice) && markPrice > 0 && markPrice >= paddedLow && markPrice <= paddedHigh && (
           <g className={`manual-board-mark-line ${markIsUp ? "is-up" : "is-down"}`}>
             <line x1={plotLeft} x2={gridRight} y1={y(markPrice)} y2={y(markPrice)} />
             <text
@@ -420,6 +418,10 @@ function BinanceManualBoard({
     [configs, windowCount],
   );
   const symbolKey = symbols.join(",");
+  const chartKey = Array.from(new Set(configs.slice(0, windowCount).filter(c => c.symbol)
+    .map(c => c.symbol.trim().toUpperCase() + ":" + c.interval))).join(",");
+  type ChartRow = { symbol: string; interval: ChartInterval; candles: Candle[]; error?: string | null };
+  const [charts, setCharts] = useState<Record<string, ChartRow>>({});
 
   useEffect(() => {
     if (executionEnvironment !== "PAPER") return;
@@ -506,29 +508,32 @@ function BinanceManualBoard({
     }
   }, [selectedAccountId, setToast, symbolKey]);
 
-  const refreshCandles = useCallback(async () => {
-    if (!symbolKey) return;
-    try {
-      const response = await fetch(`/api/control/manual-board/klines?symbols=${encodeURIComponent(symbolKey)}`, { cache: "no-store" });
-      const result = await readJsonResponse(response) as { rows?: Array<{ symbol: string; candles: Candle[]; error?: string | null }> };
-      if (!response.ok || !Array.isArray(result.rows)) return;
-      setRows((current) => {
-        const next = { ...current };
-        for (const row of result.rows ?? []) {
-          const previous = next[row.symbol];
-          if (!previous) continue;
-          next[row.symbol] = {
-            ...previous,
-            candles: row.candles.length ? row.candles : previous.candles,
-            chartError: row.error ?? null,
-          };
-        }
-        return next;
-      });
-    } catch {
-      // Keep the last valid candles on a transient refresh failure.
+  useEffect(() => {
+    if (!chartKey) return;
+    const controller = new AbortController();
+    let busy = false;
+    async function refresh() {
+      if (busy) return;
+      busy = true;
+      try {
+        const response = await fetch(`/api/control/manual-board/klines?charts=${encodeURIComponent(chartKey)}`, { cache: "no-store", signal: controller.signal });
+        const result = await readJsonResponse(response) as { rows?: ChartRow[] };
+        if (!response.ok || !result.rows || controller.signal.aborted) return;
+        const rows = result.rows;
+        setCharts(current => Object.fromEntries(rows.map(row => {
+          const key = row.symbol + ":" + row.interval;
+          return [key, { ...row, candles: row.candles.length ? row.candles : current[key]?.candles ?? [] }];
+        })));
+      } catch {
+        // Keep the last history while the next poll retries.
+      } finally {
+        busy = false;
+      }
     }
-  }, [symbolKey]);
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 30_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [chartKey]);
 
   const refreshQuotes = useCallback(async () => {
     if (!symbolKey || quoteBusy.current) return;
@@ -558,18 +563,15 @@ function BinanceManualBoard({
 
   useEffect(() => {
     void refreshBoard();
-    void refreshCandles();
     const boardTimer = window.setInterval(() => void refreshBoard(), 30_000);
-    const candleTimer = window.setInterval(() => void refreshCandles(), 30_000);
     // Mark prices come from the server-side WebSocket snapshot, so this is a
     // lightweight refresh and keeps intraminute movement visible.
     const quoteTimer = window.setInterval(() => void refreshQuotes(), 2_000);
     return () => {
       window.clearInterval(boardTimer);
-      window.clearInterval(candleTimer);
       window.clearInterval(quoteTimer);
     };
-  }, [refreshBoard, refreshCandles, refreshQuotes]);
+  }, [refreshBoard, refreshQuotes]);
 
   function updateConfig(index: number, patch: Partial<WindowConfig>) {
     setConfigs((current) => current.map((config, itemIndex) => itemIndex === index ? { ...config, ...patch } : config));
@@ -793,8 +795,8 @@ function BinanceManualBoard({
               </div>
               <div className="manual-board-chart-wrap">
                 <div className="manual-board-chart-tabs"><div>{(["1m", "5m", "15m", "1h"] as ChartInterval[]).map((interval) => <button type="button" key={interval} className={config.interval === interval ? "is-active" : ""} onClick={() => updateConfig(index, { interval })}>{interval}</button>)}</div><span>{row?.receivedAt && clockNow ? `${Math.max(0, clockNow - row.receivedAt)}ms` : "等待数据"}</span></div>
-                <MiniCandleChart candles={row?.candles ?? []} interval={config.interval} markPrice={row?.markPrice ?? 0} />
-                {!row?.candles?.length && <div className="manual-board-empty-chart">{row?.chartError ? `行情暂不可用：${row.chartError}` : row ? "正在异步同步 1m K 线" : "正在同步合约行情与持仓信息"}</div>}
+                <MiniCandleChart key={symbol + config.interval} candles={charts[symbol + ":" + config.interval]?.candles ?? []} interval={config.interval} markPrice={row?.markPrice ?? 0} />
+                {!charts[symbol + ":" + config.interval]?.candles.length && <div className="manual-board-empty-chart">{charts[symbol + ":" + config.interval]?.error || "正在同步 K 线"}</div>}
               </div>
               <div className="manual-board-settings-row"><button type="button" className="manual-board-settings-btn" onClick={() => openSettings(index)}>⚙ 下单设置</button><span className="manual-board-settings-summary">{config.gridEnabled ? `网格 ${config.gridLowerPrice || "—"} - ${config.gridUpperPrice || "—"} · ${config.gridCount} 格` : "市价首单"} · 金额 {config.notionalUsdt} USDT · 杠杆 {config.leverage}× · 止盈 {config.takeProfitPercent}% · 止损 {config.stopLossPercent}% · 移动止损 {config.trailingEnabled ? "开" : "关"} · 预计数量 <b>{quantity || "—"}</b> · 名义 {quantity && price ? `${(quantity * price).toFixed(2)} USDT` : "—"}</span><span className="manual-board-settings-validation">{!inPool && symbol ? "需先启用合约池" : row?.error || "统一执行链校验"}</span></div>
               <div className="manual-board-actions"><button type="button" className="manual-board-long" disabled={disabled} onClick={() => void submitCard(index, "LONG")}>{config.gridEnabled ? "↗ 启动做多网格" : "↗ 做多"}</button><button type="button" className="manual-board-short" disabled={disabled} onClick={() => void submitCard(index, "SHORT")}>{config.gridEnabled ? "↘ 启动做空网格" : "↘ 做空"}</button></div>
