@@ -9,7 +9,11 @@ function merge(entry, row, fromStream) {
       closeTime !== openTime + durations[entry.interval] - 1 ||
       ![open, high, low, close].every(n => Number.isFinite(n) && n > 0) ||
       ![volume, quoteVolume].every(n => Number.isFinite(n) && n >= 0)) return;
-  if (!fromStream && entry.rows.has(openTime) && entry.streamTimes.has(openTime)) return;
+  const previous = entry.rows.get(openTime);
+  // Volume is cumulative within a bar. A reconnect snapshot can complete a
+  // missed close, but neither an older snapshot nor a delayed frame may rewind it.
+  if (previous && (volume < previous.volume ||
+      (!fromStream && volume === previous.volume && entry.streamTimes.has(openTime)))) return;
   entry.rows.set(openTime, {openTime, open, high, low, close, volume, quoteVolume});
   if (fromStream) entry.streamTimes.add(openTime);
   while (entry.rows.size > entry.limit) {
@@ -19,7 +23,10 @@ function merge(entry, row, fromStream) {
 }
 function tick() {
   const now = Date.now();
-  for (const [key,entry] of series) if (now-entry.used > 300000) series.delete(key);
+  for (const [key,entry] of series) {
+    if (now-entry.used > 300000) series.delete(key);
+    else if (entry.seedDue === Infinity && now - Math.max(entry.eventTime, entry.checkedAt || 0) > 60000) entry.seedDue = 0;
+  }
   if (!series.size) { socket?.close();return; }
   if (!socket && now >= retryAt) {
     const ws = new WebSocket("wss://fstream.binance.com/market/stream");
@@ -56,6 +63,7 @@ function tick() {
     fetch("http://binance-proxy:3100/live/fapi/v1/klines?"+q,{signal:AbortSignal.timeout(5000)})
       .then(async r => { if(!r.ok) return; const rows=await r.json(); if(!Array.isArray(rows)||!rows.length)return;
         for (const row of rows) merge(entry,row,false);
+        entry.checkedAt = now;
         if (entry.rows.size) entry.snapshotAt = now;
         if(entry.limit===limit && entry.seedDue>now) entry.seedDue=Infinity;
       }).catch(()=>{}).finally(()=>{warming=false;});

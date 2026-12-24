@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 directory=$(cd "$(dirname "$0")" && pwd)
-install -m 755 "$directory/paper-replay-slot.sh" /usr/local/sbin/nexus-paper-replay-slot
+slot_tmp=$(mktemp /usr/local/sbin/.nexus-paper-replay-slot-XXXXXX)
+install -m 755 "$directory/paper-replay-slot.sh" "$slot_tmp"
+mv -f "$slot_tmp" /usr/local/sbin/nexus-paper-replay-slot
 for name in desk-forward paired-replay xrp-spcx; do
   unit=nexus-paper-$name.service
   source=$(systemctl show "$unit" -p FragmentPath | cut -d= -f2-)
@@ -14,6 +16,7 @@ for name in desk-forward paired-replay xrp-spcx; do
   done
   mkdir -p "$(dirname "$drop")"
   printf '[Service]\nExecStart=\nExecStart=/usr/local/sbin/nexus-paper-replay-slot %s\n' "${commands[0]#ExecStart=}" > "$drop.tmp"
+  printf '%s\n' 'CPUShares=128' 'CPUQuota=50%' 'BlockIOReadBandwidth=/dev/vda 8M' 'BlockIOWriteBandwidth=/dev/vda 2M' >> "$drop.tmp"
   mv "$drop.tmp" "$drop"
 done
 systemctl daemon-reload

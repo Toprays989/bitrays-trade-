@@ -471,7 +471,7 @@ function BinanceManualBoard({
       busy = true;
       try {
         const tail = Date.now() - fullAt < 30000;
-        const response = await fetch(`/api/control/manual-board/klines?charts=${encodeURIComponent(chartKey)}&tail=${tail ? 1 : 0}`, { cache: "no-store", signal: controller.signal });
+        const response = await fetch(`/api/control/manual-board/klines?charts=${encodeURIComponent(chartKey)}&tail=${tail ? 1 : 0}`, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]) });
         const result = await readJsonResponse(response) as { rows?: ChartRow[] };
         if (!response.ok || !result.rows || controller.signal.aborted) return;
         const rows = result.rows;
@@ -503,7 +503,14 @@ function BinanceManualBoard({
     }
     void refresh();
     const timer = window.setInterval(() => void refresh(), 1_000);
-    return () => { controller.abort(); window.clearInterval(timer); };
+    const resume = () => { if (!document.hidden) { fullAt = 0; void refresh(); } };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    return () => {
+      controller.abort(); window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+    };
   }, [chartKey]);
 
   const refreshQuotes = useCallback(async () => {
@@ -760,7 +767,7 @@ function BinanceManualBoard({
                 <span className="manual-board-card-live"><i /> LIVE</span>
               </div>
               <div className="manual-board-market-strip">
-                <div><small>最新价格</small><b>{formatPrice(price)}</b></div>
+                <div><small>最新成交价</small><b>{formatPrice(chart?.candles.at(-1)?.close ?? 0)}</b></div>
                 <div><small>标记价格</small><b className="is-mark">{formatPrice(row?.markPrice ?? 0)}</b></div>
                 <div><small>资金费率</small><b>{formatPercent(row?.fundingRate == null ? null : row.fundingRate * 100)}</b></div>
                 <div><small>24H 高 / 低</small><b>{formatPrice(row?.rule?.high ?? 0)} / {formatPrice(row?.rule?.low ?? 0)}</b></div>
@@ -787,7 +794,7 @@ function BinanceManualBoard({
         })}
       </div>
       <datalist id="manual-board-symbols">{pool.filter((item) => item.enabled).map((item) => <option value={item.symbol} key={item.symbol}>{item.name}</option>)}</datalist>
-      <p className="manual-board-note">说明：点击做多或做空即按已保存设置提交统一执行链；图表为 Binance 公开 1 分钟 K 线聚合，标记价每 2 秒从服务端 WebSocket 快照刷新。窗口配置只保存在本浏览器草稿，不保存密钥。杠杆上限由 Binance 当前合约档位实时决定；服务端仍执行账户、权限、持仓互斥、最小数量、保证金和幂等校验。</p>
+      <p className="manual-board-note">说明：点击做多或做空即按已保存设置提交统一执行链；图表使用所选周期的 Binance 合约成交 K 线，标记价每 2 秒从服务端 WebSocket 快照刷新。窗口配置只保存在本浏览器草稿，不保存密钥。杠杆上限由 Binance 当前合约档位实时决定；服务端仍执行账户、权限、持仓互斥、最小数量、保证金和幂等校验。</p>
       {settingsDraft && settingsIndex !== null && <div className="manual-board-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) { setSettingsIndex(null); setSettingsDraft(null); setSettingsPriceDraft({ lower: "", upper: "" }); } }}>
         <section className="manual-board-modal" role="dialog" aria-modal="true" aria-labelledby="manual-board-settings-title">
           <div className="manual-board-modal-head"><div><span className="manual-board-eyebrow">ORDER SETTINGS</span><h3 id="manual-board-settings-title">窗口 {settingsIndex + 1} · 下单设置</h3></div><button type="button" aria-label="关闭设置" onClick={() => { setSettingsIndex(null); setSettingsDraft(null); setSettingsPriceDraft({ lower: "", upper: "" }); }}>×</button></div>

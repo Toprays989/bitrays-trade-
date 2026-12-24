@@ -11,7 +11,7 @@
 
 ## 正式预热资源与 PAPER 回放
 
-在发布主机将 `activate-web-release.sh`、`prewarm-web-release.py`、`install-paper-replay-slot.sh`、`paper-replay-slot.sh` 放入同一目录。首次运行 `bash install-paper-replay-slot.sh`，为 desk-forward、paired-replay、xrp-spcx 三项历史回放安装共享文件锁。发布先阻止新回放入场，再等已开始的回放完成。发布退出即释放锁，排队任务继续。实时行情采样和策略开关独立运行。
+在发布主机将 `activate-web-release.sh`、`prewarm-web-release.py`、`install-paper-replay-slot.sh`、`paper-replay-slot.sh` 放入同一目录。首次运行 `bash install-paper-replay-slot.sh`，为 desk-forward、paired-replay、xrp-spcx 三项历史回放安装发布准入锁和回放互斥锁。发布先阻止新回放入场，再等已开始的回放完成。发布退出即释放锁，排队任务继续。实时行情采样和策略开关独立运行。
 
 正式预热使用 Linux cgroup v1。宿主机从当前 Web 容器的 CPU 和块设备组识别具有候选版本和网关标识的进程，移到临时子组。CPU 权重为 128，配额为一核；块设备权重为 100，读取与写入分别限速 32 与 8 MiB/s。新版通过原有数据库就绪检查并完成切换后，进程移回生产组。发布端在正常退出及异常清理时释放资源限制。旧版目录保留以供回滚。
 
@@ -24,3 +24,13 @@
 人工下单图按所选周期加载最近 240 根 K 线，向右拖动查看历史，向左拖动返回近期，历史窗口锚定结束时间。线上 PAPER 实测分钟图及小时图拖动通过，分钟图恢复实时成功。上线后 #9 LIVE 与 #10 PAPER 的执行开关均为 0。
 
 清理前磁盘占用 95%。8 份旧 SQLite 备份经压缩和逐字节比对，另清理闲置超过一周的构建缓存 1.14 GB。新建 473 MiB 已校验数据库备份后，磁盘占用 86%，可用 5.5 GiB。发布切换连续 16 次秒级探测失败，随后页面及版本接口恢复，容器健康。
+
+## 线上登录与历史回放资源隔离
+
+三项历史回放共用一个运行名额，等待者保留任务。systemd 为每项设置半核 CPU、128 CPU 权重、8 MB/s 读和 2 MB/s 写。Docker 配对回放加入对应服务的 cgroup，使回放容器也受相同限额。当前部署环境使用 cgroup v1、cgroupfs Docker 驱动和 /dev/vda。
+
+Web 服务曾在历史回放重叠期间频繁从磁盘重新读取文件页。线上部署 web-engine-resident.py 至 /usr/local/sbin/nexus-web-engine-resident.py，并安装、启用 nexus-web-engine-resident.service。它只为活动 Web 引擎保留可执行文件页，单个文件上限 160 MiB，进程更换后重新识别。停止该服务即可释放锁页。回放限额的回退需同时恢复原 wrapper 和三份 systemd drop-in，再执行 daemon-reload。
+
+## 人工下单 K 线
+
+图表按合约和所选周期读取系统 K 线缓存。最新成交价取末根成交 K 线的收盘价，标记价单列。活跃页面约每秒读取一次；返回前台和恢复联网时重新读取完整缓存。一次请求超时后保留已有图表并重试。已订阅的合约连续 60 秒没有新 K 线时，缓存服务经现有行情代理重新核对历史；无成交不生成虚拟成交。缓存更新时间含历史快照核对时间。
