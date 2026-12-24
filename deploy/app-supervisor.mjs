@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
 import {
@@ -67,7 +68,7 @@ const app = spawn(
       MINIFLARE_CACHE_DIR: "/var/lib/nexus-quant/wrangler/cache",
       NQ_MINIFLARE_PERSIST_ROOT: "/var/lib/nexus-quant/wrangler/state/v3/v3",
       NQ_RUNTIME_ENV_FILE: "/app/.runtime.env",
-      NQ_WRANGLER_CONFIG: "/app/dist/server/wrangler.json",
+      NQ_WRANGLER_CONFIG: process.env.NQ_WRANGLER_CONFIG || "/app/dist/server/wrangler.json",
     },
   },
 );
@@ -111,6 +112,7 @@ function tcpProbe() {
 
 async function updateRuntimePressure(paused, reason, phase) {
   if (internalToken.length < 32) return null;
+  if (process.env.NQ_WEB_GATE && await readFile(process.env.NQ_WEB_GATE, "utf8").catch(() => "") !== String(port)) return null;
   try {
     const response = await fetch(
       `http://127.0.0.1:${port}/api/internal/runtime-control`,

@@ -69,6 +69,10 @@ if (!process.env.NQ_LOCAL_KRAKEN_FILE) {
   }
 }
 
+if (process.env.NQ_WEB_RELEASE) {
+  workerOptions.bindings = { ...workerOptions.bindings, NQ_RELEASE_ID: process.env.NQ_WEB_RELEASE };
+}
+
 const runtime = new Miniflare({
   host,
   port,

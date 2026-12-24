@@ -1,41 +1,62 @@
 #!/usr/bin/env bash
-# For app-only updates with unchanged runtime dependencies and migrations.
 set -euo pipefail
-release=${1:?release} digest=${2:?sha256}
-[[ $release =~ ^[a-z0-9][a-z0-9.-]{0,50}$ && $digest =~ ^[a-f0-9]{64}$ ]]
 root=/opt/nexus-quant-contract-trader
 service=nexus-quant-contract-trader
-archive="$root/incoming/$release.tgz"
+release=${1:?release} digest=${2:?sha256}
+[[ $release =~ ^[a-z0-9][a-z0-9.-]{0,50}$ && $digest =~ ^[a-f0-9]{64}$ ]]
 exec 9>"$root/.web-release.lock"
 flock -n 9
+archive="$root/incoming/$release.tgz"
 printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
-old=$(docker inspect -f '{{.Image}}' "$service")
-project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$service")
-config=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$service")
-[[ "$config" == "$root/current/docker-compose.server.yml" ]]
-oldrelease=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$service" | sed -n 's/^NQ_RELEASE_ID=//p')
-dir=$(mktemp -d "$root/releases/$release-XXXXXX")
-tar -xzf "$archive" -C "$dir"
-test -f "$dir/server/wrangler.json"
-test -f "$dir/client/.vite/manifest.json"
-docker tag "$old" "$service:before-$release"
-printf 'FROM %s\nCOPY client/ /app/dist/client/\nCOPY server/ /app/dist/server/\n' "$service:before-$release" > "$dir/Dockerfile"
-docker build --pull=false -q -t "$service:$release" "$dir"
-activate() {
-  docker tag "$1" "$service:latest"
-  NQ_RELEASE_ID="$2" docker compose -p "$project" -f "$config" up -d --no-deps --no-build nexus-quant
+image=$(docker inspect -f '{{.Image}}' "$service")
+docker exec "$service" test -S /tmp/nexus-web-release.sock
+base="$root/web-releases"
+umask 077
+stage=$(mktemp -d "$base/.verify-XXXXXX")
+probe="$service-verify-${stage##*-}"
+cleanup() {
+  docker rm -f "$probe" >/dev/null 2>&1 || true
+  [[ "$stage" == "$base"/.verify-* ]] && rm -rf -- "$stage"
 }
-healthy() {
-  for attempt in {1..45}; do
-    if curl -fsS --max-time 3 http://127.0.0.1:61527/api/system/release 2>/dev/null | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("releaseId") != sys.argv[1])' "$1" 2>/dev/null; then return 0; fi
-    sleep 2
-  done
-  return 1
-}
-if ! activate "$service:$release" "$release" || ! healthy "$release"; then
-  activate "$old" "$oldrelease"
-  healthy "$oldrelease"
-  echo "Previous release restored" >&2
-  exit 1
+trap cleanup EXIT
+dir="$base/$release"
+if [[ -d "$dir" ]]; then
+  [[ $(cat "$dir/sha256") == "$digest" ]]
+else
+  mkdir "$stage/bundle"
+  tar -xzf "$archive" -C "$stage/bundle"
+  test -s "$stage/bundle/server/wrangler.json"
+  test -s "$stage/bundle/client/.vite/manifest.json"
+  printf '%s\n' "$digest" > "$stage/bundle/sha256"
+  mv -T "$stage/bundle" "$dir"
 fi
-printf 'Activated %s; rollback image %s\n' "$release" "$old"
+# Verify the candidate in isolation before draining any production requests.
+docker run -d --name "$probe" --network none --cpu-shares 128 --memory 768m --entrypoint sh \
+  -v "$dir:/verify/bundle:ro" -e NQ_WEB_RELEASE="$release" \
+  -e NQ_WRANGLER_CONFIG=/verify/bundle/server/wrangler.json \
+  -e NQ_MINIFLARE_PERSIST_ROOT=/tmp/check -e HOST=127.0.0.1 "$image" \
+  -c 'touch /app/.runtime.env; exec node /app/deploy/production-runtime.mjs' >/dev/null
+docker exec -i "$probe" node --input-type=module - "$release" <<'JS'
+import { setTimeout as delay } from "node:timers/promises";
+const id=process.argv[2], base="http://127.0.0.1:3000";
+let error;
+for(let n=0;n<180;n++){
+  try {
+    const get = path => fetch(base+path,{signal:AbortSignal.timeout(2000)});
+    const version=await get("/api/system/release");
+    if(!version.ok || (await version.json()).releaseId!==id) throw Error("Wrong release");
+    const home=await get("/");
+    const html=await home.text();
+    const asset=html.match(/(?:src|href)="(\/assets\/[^"]+\.js)"/);
+    if(!home.ok || !asset || !(await get(asset[1])).ok) throw Error("Missing browser assets");
+    process.exit(0);
+  } catch(e) { error=e; }
+  await delay(300);
+}
+throw error;
+JS
+docker rm -f "$probe" >/dev/null
+printf '{"release":"%s","sha256":"%s"}\n' "$release" "$digest" > "$dir/verified.json.tmp"
+mv -f "$dir/verified.json.tmp" "$dir/verified.json"
+docker exec "$service" node /app/deploy/web-release-control.mjs "$release"
+curl -fsS --max-time 5 http://127.0.0.1:61527/api/system/release | python3 -c 'import json,sys;sys.exit(json.load(sys.stdin)["releaseId"]!=sys.argv[1])' "$release"

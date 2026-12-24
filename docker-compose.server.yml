@@ -42,6 +42,7 @@ services:
       binance-proxy:
         condition: service_healthy
     volumes:
+      - /opt/nexus-quant-contract-trader/web-releases:/opt/nexus-web-releases
       - /opt/nexus-quant-contract-trader/secrets/kraken:/run/kraken:ro
       - /opt/nexus-quant-contract-trader/data/wrangler:/var/lib/nexus-quant/wrangler
     healthcheck:

@@ -16,4 +16,7 @@ printf 'NQ_RELEASE_ID=%s\nNQ_COOKIE_SECURE=%s\nNQ_CREDENTIAL_MASTER_KEY=%s\nNQ_L
   "${NQ_BINANCE_PROXY_URL:-http://binance-proxy:3100}" \
   "${NQ_INTERNAL_RISK_TOKEN:?NQ_INTERNAL_RISK_TOKEN is required}" \
   "${NQ_INTERNAL_LIQUIDATION_TOKEN:-}" > /app/.runtime.env
+if [ -d /opt/nexus-web-releases ]; then
+  exec node /app/deploy/web-release-gateway.mjs
+fi
 exec node /app/deploy/app-supervisor.mjs
