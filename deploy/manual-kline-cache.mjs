@@ -56,6 +56,7 @@ function tick() {
     fetch("http://binance-proxy:3100/live/fapi/v1/klines?"+q,{signal:AbortSignal.timeout(5000)})
       .then(async r => { if(!r.ok) return; const rows=await r.json(); if(!Array.isArray(rows)||!rows.length)return;
         for (const row of rows) merge(entry,row,false);
+        if (entry.rows.size) entry.snapshotAt = now;
         if(entry.limit===limit && entry.seedDue>now) entry.seedDue=Infinity;
       }).catch(()=>{}).finally(()=>{warming=false;});
   }
@@ -76,6 +77,6 @@ http.createServer((req,res)=>{
   const entry=series.get(key); entry.used=Date.now();
   if(entry.limit<limit){entry.limit=limit;entry.seedDue=0;}
   const tail=url.searchParams.get("tail")==="1" && entry.seedDue===Infinity;
-  res.end(JSON.stringify({symbol,interval,receivedAt:entry.eventTime,source:"SYSTEM_KLINE_CACHE",partial:tail,
+  res.end(JSON.stringify({symbol,interval,receivedAt:entry.eventTime,snapshotAt:entry.snapshotAt ?? 0,source:"SYSTEM_KLINE_CACHE",partial:tail,
     candles:[...entry.rows.values()].sort((a,b)=>a.openTime-b.openTime).slice(-(tail?2:limit))}));
 }).listen(3115,"0.0.0.0");

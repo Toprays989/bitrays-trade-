@@ -373,7 +373,7 @@ function BinanceManualBoard({
   const symbolKey = symbols.join(",");
   const chartKey = Array.from(new Set(configs.slice(0, windowCount).filter(c => c.symbol)
     .map(c => c.symbol.trim().toUpperCase() + ":" + c.interval))).join(",");
-  type ChartRow = { partial?: boolean; receivedAt?: number; symbol: string; interval: ChartInterval; candles: Candle[]; error?: string | null };
+  type ChartRow = { partial?: boolean; receivedAt?: number; snapshotAt?: number; symbol: string; interval: ChartInterval; candles: Candle[]; error?: string | null };
   const [charts, setCharts] = useState<Record<string, ChartRow>>({});
 
   useEffect(() => {
@@ -476,15 +476,25 @@ function BinanceManualBoard({
         if (!response.ok || !result.rows || controller.signal.aborted) return;
         const rows = result.rows;
         if (!tail && rows.every(r => r.candles.length >= 2 && !r.error)) fullAt = Date.now();
-        setCharts(current => Object.fromEntries(rows.map(row => {
-          const key = row.symbol + ":" + row.interval;
-          const previous = current[key];
-          if (!row.candles.length) return [key, { ...previous, ...row, receivedAt: previous?.receivedAt, candles: previous?.candles ?? [] }];
-          if (!row.partial) return [key, row];
-          const merged = new Map(previous?.candles.map(c => [c.openTime, c]));
-          for (const candle of row.candles) merged.set(candle.openTime, candle);
-          return [key, { ...row, candles: [...merged.values()].sort((a,b) => a.openTime-b.openTime).slice(-240) }];
-        })));
+        setCharts(current => {
+          const next = { ...current };
+          for (const row of rows) {
+            const key = row.symbol + ":" + row.interval;
+            const previous = current[key];
+            // Reinsert active series last so switching back can reuse recent history.
+            delete next[key];
+            if (!row.candles.length && previous?.candles.length) {
+              next[key] = { ...previous, error: row.error };
+            } else if (row.partial && previous) {
+              const merged = new Map(previous.candles.map(c => [c.openTime, c]));
+              for (const candle of row.candles) merged.set(candle.openTime, candle);
+              next[key] = { ...row, candles: [...merged.values()].sort((a,b) => a.openTime-b.openTime).slice(-240) };
+            } else {
+              next[key] = row;
+            }
+          }
+          return Object.fromEntries(Object.entries(next).slice(-48));
+        });
       } catch {
         // Keep the last history while the next poll retries.
       } finally {
@@ -737,6 +747,7 @@ function BinanceManualBoard({
           const symbol = config.symbol.trim().toUpperCase();
           const row = rows[symbol];
           const chart = charts[symbol + ":" + config.interval];
+          const updatedAt = Math.max(chart?.receivedAt || 0, chart?.snapshotAt || 0);
           const price = row?.markPrice || row?.rule?.price || 0;
           const quantity = row?.rule ? roundUpQuantity(config.notionalUsdt / Math.max(price, 1e-12), row.rule.quantityStep) : 0;
           const inPool = pool.some((item) => item.enabled && item.symbol === symbol);
@@ -756,7 +767,7 @@ function BinanceManualBoard({
                 <div><small>24H 涨跌</small><b className={Number(change) >= 0 ? "is-up" : "is-down"}>{formatPercent(change)}</b></div>
               </div>
               <div className="manual-board-chart-wrap">
-                <div className="manual-board-chart-tabs"><div>{(["1m", "5m", "15m", "1h"] as ChartInterval[]).map((interval) => <button type="button" key={interval} className={config.interval === interval ? "is-active" : ""} onClick={() => updateConfig(index, { interval })}>{interval}</button>)}</div><span>{chart?.error || (chart?.receivedAt && clockNow ? `K 线 · ${Math.max(0, Math.floor((clockNow - chart.receivedAt) / 1000))} 秒前` : "等待实时 K 线")}</span></div>
+                <div className="manual-board-chart-tabs"><div>{(["1m", "5m", "15m", "1h"] as ChartInterval[]).map((interval) => <button type="button" key={interval} className={config.interval === interval ? "is-active" : ""} onClick={() => updateConfig(index, { interval })}>{interval}</button>)}</div><span>{chart?.candles.length ? <>缓存更新 {updatedAt ? new Date(updatedAt).toLocaleTimeString("zh-CN", { hour12: false }) : "时间未知"}{updatedAt && clockNow ? ` · ${Math.max(0, Math.floor((clockNow - updatedAt) / 1000))} 秒前` : ""}{chart.error ? " · 重试中" : ""}</> : chart?.error || "正在读取缓存"}</span></div>
                 <MiniCandleChart key={symbol + config.interval} candles={charts[symbol + ":" + config.interval]?.candles ?? []} interval={config.interval} markPrice={row?.markPrice ?? 0} />
                 {!charts[symbol + ":" + config.interval]?.candles.length && <div className="manual-board-empty-chart">{charts[symbol + ":" + config.interval]?.error || "正在同步 K 线"}</div>}
               </div>
