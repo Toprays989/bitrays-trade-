@@ -1,7 +1,4 @@
-import {
-  BinanceLiveError,
-  getBinanceLiveKlines,
-} from "../../../../../lib/binance-usdm-live";
+import { manualCachedKlines } from "../../../../../lib/manual-cached-klines";
 import { isResponse, requirePermission } from "../../shared";
 
 export const dynamic = "force-dynamic";
@@ -23,7 +20,9 @@ export async function GET(request: Request) {
   const user = await requirePermission(request, "trade:manual:create");
   if (isResponse(user)) return user;
 
-  const charts = new URL(request.url).searchParams.get("charts");
+  const params = new URL(request.url).searchParams;
+  const charts = params.get("charts");
+  const tail = params.get("tail") === "1";
   const requests = charts === null
     ? requestedSymbols(request).map(symbol => ({ symbol, interval: "1m", limit: 1440 }))
     : [...new Set(charts.split(","))].slice(0, 6).flatMap(value => {
@@ -33,19 +32,19 @@ export async function GET(request: Request) {
       });
   const rows = await Promise.all(requests.map(async ({ symbol, interval, limit }) => {
     try {
-      const candles = await getBinanceLiveKlines(symbol, interval, limit, { includeCurrent: true });
-      return { symbol, interval, candles, error: null as string | null };
-    } catch (error) {
+      const cached = await manualCachedKlines(symbol, interval, limit, tail);
+      return { symbol, interval, ...cached, error: null as string | null };
+    } catch {
       return {
         symbol, interval,
         candles: [],
-        error: error instanceof BinanceLiveError ? error.message : "行情暂时不可用",
+        error: "系统 K 线缓存暂不可用",
       };
     }
   }));
 
   return Response.json({
-    source: "BINANCE_LIVE",
+    source: "SYSTEM_KLINE_CACHE",
     updatedAt: new Date().toISOString(),
     rows,
   });

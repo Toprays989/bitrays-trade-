@@ -142,40 +142,6 @@ function roundUpQuantity(value: number, step: number) {
   return Number((Math.ceil((value - 1e-12) / step) * step).toFixed(precision));
 }
 
-function aggregateCandles(candles: Candle[], interval: ChartInterval) {
-  const bucket = interval === "1m" ? 60_000 : interval === "5m" ? 300_000 : interval === "15m" ? 900_000 : 3_600_000;
-  const groups = new Map<number, Candle>();
-  for (const candle of candles) {
-    const key = Math.floor(candle.openTime / bucket) * bucket;
-    const existing = groups.get(key);
-    if (!existing) {
-      groups.set(key, { ...candle, openTime: key });
-      continue;
-    }
-    existing.high = Math.max(existing.high, candle.high);
-    existing.low = Math.min(existing.low, candle.low);
-    existing.close = candle.close;
-    existing.volume += candle.volume;
-    existing.quoteVolume += candle.quoteVolume;
-  }
-  const sorted = [...groups.values()].sort((a, b) => a.openTime - b.openTime);
-  if (sorted.length < 2) return sorted;
-
-  // Binance may omit empty time buckets. Fill only gaps between the first and
-  // last real candle with a zero-volume carry-forward candle so hourly views
-  // remain continuous without fabricating a new price beyond observed data.
-  const continuous: Candle[] = [sorted[0]];
-  for (const candle of sorted.slice(1)) {
-    const previous = continuous[continuous.length - 1];
-    for (let openTime = previous.openTime + bucket; openTime < candle.openTime; openTime += bucket) {
-      const close = previous.close;
-      continuous.push({ openTime, open: close, high: close, low: close, close, volume: 0, quoteVolume: 0 });
-    }
-    continuous.push(candle);
-  }
-  return continuous;
-}
-
 function formatPrice(value: number) {
   if (!Number.isFinite(value) || value <= 0) return "—";
   if (value >= 1000) return value.toFixed(2);
@@ -203,20 +169,7 @@ function MiniCandleChart({
 }) {
   const [anchor, setAnchor] = useState<number | null>(null);
   const drag = useRef<{ x: number; time: number; id: number } | null>(null);
-  // Repaint the latest candle from the 2-second mark-price snapshot. This
-  // keeps the current candle visually live without issuing extra kline calls.
-  const liveCandles = candles.length && Number.isFinite(markPrice) && markPrice > 0
-    ? candles.map((candle, index) => {
-        if (index !== candles.length - 1) return candle;
-        return {
-          ...candle,
-          high: Math.max(candle.high, markPrice),
-          low: Math.min(candle.low, markPrice),
-          close: markPrice,
-        };
-      })
-    : candles;
-  const points = aggregateCandles(liveCandles, interval);
+  const points = candles;
   const visibleCount = interval === "1m" ? 60 : interval === "5m" ? 48 : interval === "15m" ? 36 : 24;
   const endAt = (time: number) => {
     const next = points.findIndex(point => point.openTime > time);
@@ -291,7 +244,7 @@ function MiniCandleChart({
         className="manual-board-chart"
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label="实时标记价格K线"
+        aria-label="实时成交价格K线"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={stopDragging}
@@ -420,7 +373,7 @@ function BinanceManualBoard({
   const symbolKey = symbols.join(",");
   const chartKey = Array.from(new Set(configs.slice(0, windowCount).filter(c => c.symbol)
     .map(c => c.symbol.trim().toUpperCase() + ":" + c.interval))).join(",");
-  type ChartRow = { symbol: string; interval: ChartInterval; candles: Candle[]; error?: string | null };
+  type ChartRow = { partial?: boolean; receivedAt?: number; symbol: string; interval: ChartInterval; candles: Candle[]; error?: string | null };
   const [charts, setCharts] = useState<Record<string, ChartRow>>({});
 
   useEffect(() => {
@@ -512,17 +465,25 @@ function BinanceManualBoard({
     if (!chartKey) return;
     const controller = new AbortController();
     let busy = false;
+    let fullAt = 0;
     async function refresh() {
       if (busy) return;
       busy = true;
       try {
-        const response = await fetch(`/api/control/manual-board/klines?charts=${encodeURIComponent(chartKey)}`, { cache: "no-store", signal: controller.signal });
+        const tail = Date.now() - fullAt < 30000;
+        const response = await fetch(`/api/control/manual-board/klines?charts=${encodeURIComponent(chartKey)}&tail=${tail ? 1 : 0}`, { cache: "no-store", signal: controller.signal });
         const result = await readJsonResponse(response) as { rows?: ChartRow[] };
         if (!response.ok || !result.rows || controller.signal.aborted) return;
         const rows = result.rows;
+        if (!tail && rows.every(r => r.candles.length >= 2 && !r.error)) fullAt = Date.now();
         setCharts(current => Object.fromEntries(rows.map(row => {
           const key = row.symbol + ":" + row.interval;
-          return [key, { ...row, candles: row.candles.length ? row.candles : current[key]?.candles ?? [] }];
+          const previous = current[key];
+          if (!row.candles.length) return [key, { ...previous, ...row, receivedAt: previous?.receivedAt, candles: previous?.candles ?? [] }];
+          if (!row.partial) return [key, row];
+          const merged = new Map(previous?.candles.map(c => [c.openTime, c]));
+          for (const candle of row.candles) merged.set(candle.openTime, candle);
+          return [key, { ...row, candles: [...merged.values()].sort((a,b) => a.openTime-b.openTime).slice(-240) }];
         })));
       } catch {
         // Keep the last history while the next poll retries.
@@ -531,7 +492,7 @@ function BinanceManualBoard({
       }
     }
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 30_000);
+    const timer = window.setInterval(() => void refresh(), 1_000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [chartKey]);
 
@@ -775,6 +736,7 @@ function BinanceManualBoard({
         {configs.slice(0, windowCount).map((config, index) => {
           const symbol = config.symbol.trim().toUpperCase();
           const row = rows[symbol];
+          const chart = charts[symbol + ":" + config.interval];
           const price = row?.markPrice || row?.rule?.price || 0;
           const quantity = row?.rule ? roundUpQuantity(config.notionalUsdt / Math.max(price, 1e-12), row.rule.quantityStep) : 0;
           const inPool = pool.some((item) => item.enabled && item.symbol === symbol);
@@ -794,7 +756,7 @@ function BinanceManualBoard({
                 <div><small>24H 涨跌</small><b className={Number(change) >= 0 ? "is-up" : "is-down"}>{formatPercent(change)}</b></div>
               </div>
               <div className="manual-board-chart-wrap">
-                <div className="manual-board-chart-tabs"><div>{(["1m", "5m", "15m", "1h"] as ChartInterval[]).map((interval) => <button type="button" key={interval} className={config.interval === interval ? "is-active" : ""} onClick={() => updateConfig(index, { interval })}>{interval}</button>)}</div><span>{row?.receivedAt && clockNow ? `${Math.max(0, clockNow - row.receivedAt)}ms` : "等待数据"}</span></div>
+                <div className="manual-board-chart-tabs"><div>{(["1m", "5m", "15m", "1h"] as ChartInterval[]).map((interval) => <button type="button" key={interval} className={config.interval === interval ? "is-active" : ""} onClick={() => updateConfig(index, { interval })}>{interval}</button>)}</div><span>{chart?.error || (chart?.receivedAt && clockNow ? `K 线 · ${Math.max(0, Math.floor((clockNow - chart.receivedAt) / 1000))} 秒前` : "等待实时 K 线")}</span></div>
                 <MiniCandleChart key={symbol + config.interval} candles={charts[symbol + ":" + config.interval]?.candles ?? []} interval={config.interval} markPrice={row?.markPrice ?? 0} />
                 {!charts[symbol + ":" + config.interval]?.candles.length && <div className="manual-board-empty-chart">{charts[symbol + ":" + config.interval]?.error || "正在同步 K 线"}</div>}
               </div>

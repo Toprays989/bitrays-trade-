@@ -1,6 +1,13 @@
 name: nexus-quant-contract-trader
 
 services:
+  manual-kline-cache:
+    image: nexus-quant-contract-trader:latest
+    restart: unless-stopped
+    mem_limit: 160m
+    entrypoint: ["node", "/app/deploy/manual-kline-cache.mjs"]
+    volumes:
+      - ./deploy/manual-kline-cache.mjs:/app/deploy/manual-kline-cache.mjs:ro
   paper-trading-runner:
     image: nexus-quant-contract-trader:latest
     container_name: nexus-quant-contract-trader-paper

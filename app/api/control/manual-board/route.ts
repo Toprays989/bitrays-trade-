@@ -1,10 +1,10 @@
+import { manualCachedKlines } from "../../../../lib/manual-cached-klines";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { livePositions } from "../../../../db/schema";
 import {
   BinanceLiveError,
   getBinanceLiveContractRule,
-  getBinanceLiveKlines,
   getBinanceLiveMarkPrices,
 } from "../../../../lib/binance-usdm-live";
 import { isResponse, requirePermission } from "../shared";
@@ -45,7 +45,7 @@ export async function GET(request: Request) {
             error: error instanceof BinanceLiveError ? error.message : "合约规则暂时不可用",
           })),
           includeCandles
-            ? getBinanceLiveKlines(symbol, "1m", 1440, { includeCurrent: true }).then((candles) => ({ candles, error: null as string | null })).catch((error) => ({
+            ? manualCachedKlines(symbol, "1m", 1440).then(({ candles }) => ({ candles, error: null as string | null })).catch((error) => ({
                 candles: [],
                 error: error instanceof BinanceLiveError ? error.message : "行情暂时不可用",
               }))

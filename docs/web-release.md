@@ -9,6 +9,12 @@
 5. 检查版本接口、首页、容器健康和内部任务状态。活动版本及上一版本保存在挂载卷的 `active.json`，容器重启会恢复活动版本。运行 `docker exec nexus-quant-contract-trader node /app/deploy/web-release-control.mjs` 查看两版编号，加上一版编号即可回滚，再从外部访问地址核对版本。数据目录独立于发布目录。
 6. 首次安装需要在基础镜像内包含本仓库的 gateway、control、supervisor、production-runtime 和 entrypoint，并挂载 Compose 中的 web-releases 目录。此步骤会重建一次 Web 容器。后续纯 Web 发布使用固定入口。容器内 NQ_RELEASE_ID 指定基础镜像内的应用版本，发布版本由 active.json 选择。升级基础镜像或变更数据库结构时需另行安排维护。
 
+## 正式预热资源与 PAPER 回放
+
+在发布主机将 `activate-web-release.sh`、`prewarm-web-release.py`、`install-paper-replay-slot.sh`、`paper-replay-slot.sh` 放入同一目录。首次运行 `bash install-paper-replay-slot.sh`，为 desk-forward、paired-replay、xrp-spcx 三项历史回放安装共享文件锁。发布先阻止新回放入场，再等已开始的回放完成。发布退出即释放锁，排队任务继续。实时行情采样和策略开关独立运行。
+
+正式预热使用 Linux cgroup v1。宿主机从当前 Web 容器的 CPU 和块设备组识别具有候选版本和网关标识的进程，移到临时子组。CPU 权重为 128，配额为一核；块设备权重为 100，读取与写入分别限速 32 与 8 MiB/s。新版通过原有数据库就绪检查并完成切换后，进程移回生产组。发布端在正常退出及异常清理时释放资源限制。旧版目录保留以供回滚。
+
 ## chart-health-02
 
 隔离演练使用数据库副本验证正向切换和回滚。线上实际激活 chart-health-02，保留 chart-history-01；#9 和 #10 执行开关均为 0。本地 291 项测试通过。连续探测旧版最后一次与新版第一次成功返回相隔 0.97 秒。覆盖整个发布窗口的首页探测 101 次，其中 99 次成功、一次 HTTP 错误、一次超时；版本接口探测 107 次，其中一次超时。这三次异常均发生在旧版仍在服务时。发布前预热仍会和业务争用主机资源。后续隔离验证容器使用较低 CPU 权重。

@@ -6,6 +6,24 @@ release=${1:?release} digest=${2:?sha256}
 [[ $release =~ ^[a-z0-9][a-z0-9.-]{0,50}$ && $digest =~ ^[a-f0-9]{64}$ ]]
 exec 9>"$root/.web-release.lock"
 flock -n 9
+# Prevent new PAPER replays from starting, then let admitted work finish.
+for name in desk-forward paired-replay xrp-spcx; do
+  systemctl show "nexus-paper-$name.service" -p ExecStart | grep -q '/usr/local/sbin/nexus-paper-replay-slot'
+done
+exec 7>/run/lock/nexus-web-paper.admit
+flock -x 7
+exec 8>/run/lock/nexus-web-paper.running
+flock -x 8
+# Jobs already running when the slot wrapper was first installed have no lease.
+for name in desk-forward paired-replay xrp-spcx; do
+  while true; do
+    pid=$(systemctl show "nexus-paper-$name.service" -p MainPID | cut -d= -f2)
+    [[ "$pid" == 0 || ! -r "/proc/$pid/cmdline" ]] && break
+    if tr '\0' '\n' <"/proc/$pid/cmdline" | grep -Fxq '/usr/local/sbin/nexus-paper-replay-slot'; then break; fi
+    sleep 2
+  done
+done
+echo "Replay slot acquired $(date -Is)"
 archive="$root/incoming/$release.tgz"
 printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
 image=$(docker inspect -f '{{.Image}}' "$service")
@@ -58,5 +76,5 @@ JS
 docker rm -f "$probe" >/dev/null
 printf '{"release":"%s","sha256":"%s"}\n' "$release" "$digest" > "$dir/verified.json.tmp"
 mv -f "$dir/verified.json.tmp" "$dir/verified.json"
-docker exec "$service" node /app/deploy/web-release-control.mjs "$release"
+python3 "$(dirname "$0")/prewarm-web-release.py" "$release"
 curl -fsS --max-time 5 http://127.0.0.1:61527/api/system/release | python3 -c 'import json,sys;sys.exit(json.load(sys.stdin)["releaseId"]!=sys.argv[1])' "$release"
